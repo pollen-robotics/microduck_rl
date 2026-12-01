@@ -52,7 +52,7 @@ Never launch a long run without one.
   is exported from Onshape; `derive_variant.py` generates every other model and
   scene from it and verifies them (identical physics, exact collision sets):
   `walk` (soles; legs + power_support self-collision only), `groundcontact`
-  (soles, battery, hip_l, upper legs, legs, trunk + head shells, jaw), and the `_backlash` twins of
+  (soles, battery, hip_l, legs, head shells, jaw: the 2026-09 set), and the `_backlash` twins of
   walk / groundcontact / allcollisions (`add_backlash.py`, 2° — the mouth too).
   Never hand-edit a generated file; rollers not rebuilt yet. In `allcollisions`
   every exposed part collides; XL330 housings (meshes `xl330_pg` / `xl330_mg`) are

@@ -45,10 +45,10 @@ SOURCE = "robot_allcollisions.xml"
 SOURCE_SCENE = "scene_allcollisions.xml"
 BACKLASH_DEG = 2.0
 
-# walk: what the previous (2026-09) export's walk variant collided with, mapped to
-# the 2026-12 part names. groundcontact: the previous variant's actual set PLUS the
-# upper legs and trunk shells, which its config listed under names that matched
-# nothing (so every policy before 2026-12 trained without them; added 2026-12-01).
+# Exactly what the previous (2026-09) export's variants collided with, mapped to
+# the 2026-12 part names (the trained behaviour is the reference). The old
+# groundcontact config also listed the upper legs and trunk shells, under names
+# that matched nothing, so they never collided; they stay out on purpose.
 VARIANTS: dict[str, dict[str, str]] = {
     "walk": {
         "sole_left__insert_molding": "collide",
@@ -68,10 +68,6 @@ VARIANTS: dict[str, dict[str, str]] = {
         "top_head_shell": "collide",
         "bottom_head_shell": "collide",
         "jaw": "collide",
-        "upper_leg_left": "collide",
-        "upper_leg_right": "collide",
-        "left_shell": "collide",
-        "right_shell": "collide",
     },
 }
 # Backlash twins and the scene each model gets (None: no scene).
