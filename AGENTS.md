@@ -47,13 +47,17 @@ Never launch a long run without one.
 - `src/mjlab_microduck/robot/microduck_constants.py` — robot cfgs, HOME frame, BAM actuator cfg.
 - `src/mjlab_microduck/robot/microduck/` — MJCF exports from Onshape
   (onshape-to-robot, one `config_mjcf_*.json` per model) + scenes + `add_backlash.py`.
-  **Being rebuilt (branch `mjcf-final-export`, 2026-12) from the final production
-  CAD:** only `allcollisions` exists so far (15 joints incl. `mouth`, see "MJCF
-  export" below); `walk` / `groundcontact` / rollers / `_backlash` twins come back
-  one by one. Collision families: `walk` (feet only), `groundcontact` (curated floor
-  set), `allcollisions` (every exposed part; XL330 housings — meshes `xl330_pg` /
-  `xl330_mg` — named `*_servo_collision` by `name_servo_collision_geoms` →
-  VelStand's servo-impact sensor). Backlash twins via `add_backlash.py <xml> --backlash-deg 2.0`.
+  **Rebuilt 2026-12 (branch `mjcf-final-export`) from the final production CAD**
+  (15 joints incl. `mouth`, see "MJCF export" below). ONLY `robot_allcollisions.xml`
+  is exported from Onshape; `derive_variant.py` generates every other model and
+  scene from it and verifies them (identical physics, exact collision sets):
+  `walk` (soles; legs + power_support self-collision only), `groundcontact`
+  (soles, battery, hip_l, upper legs, legs, trunk + head shells, jaw), and the `_backlash` twins of
+  walk / groundcontact / allcollisions (`add_backlash.py`, 2° — the mouth too).
+  Never hand-edit a generated file; rollers not rebuilt yet. In `allcollisions`
+  every exposed part collides; XL330 housings (meshes `xl330_pg` / `xl330_mg`) are
+  named `*_servo_collision` by `name_servo_collision_geoms` → VelStand's
+  servo-impact sensor.
 - `src/mjlab_microduck/actuator/friction_dr_bam.py` — BAM actuator + friction DR + backlash encoder + per-joint servo models.
 - `src/mjlab_microduck/bam_servos.py` — per-joint BAM models (metal / plastic gears), torch-free so `infer_policy.py` shares it.
 - `src/mjlab_microduck/export.py` — the ONNX export (normalizer baked in); `scripts/export.py` wraps it.
@@ -102,6 +106,10 @@ previous model before anything else touches them.
   swallow neighbours → permanent fake contacts. Measure in the air at every
   keyframe with the mouth at −5/0/+30° and exclude only pairs that touch in
   EVERY pose (`allcollisions_contacts.xml` documents each one).
+- **After installing a re-export**: `uv run python src/mjlab_microduck/robot/microduck/derive_variant.py`
+  regenerates walk / groundcontact / backlash models and scenes (keyframes come
+  from `scene_allcollisions.xml`); a variant part name that matches nothing is an
+  error (the old groundcontact config silently ignored misnamed parts).
 - **Checks before installing a re-export**: zip config == repo config; physics
   (body masses, inertias, joint axes/ranges/positions, sites) identical to the
   previous model except where the CAD changed on purpose; every sed took effect
