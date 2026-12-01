@@ -1169,7 +1169,7 @@ class OdomAnchorOverlay:
 
 def main():
     parser = argparse.ArgumentParser(description="Run ONNX policy in MuJoCo")
-    parser.add_argument("--roller", action="store_true", help="Use roller skate robot XML (robot_walk_rollers.xml)")
+    parser.add_argument("--roller", action="store_true", help="Use roller skate robot XML (scene_rollers.xml)")
     parser.add_argument("--scene", type=str, default=None, help="Path to a scene XML, overriding the default pick (e.g. src/mjlab_microduck/robot/microduck/scene_allcollisions.xml)")
     parser.add_argument("--walking", type=str, default=None, help="Path to walking policy ONNX file")
     parser.add_argument("--standing", "-s", type=str, default=None, help="Path to standing policy ONNX file")

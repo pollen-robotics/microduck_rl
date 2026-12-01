@@ -51,7 +51,7 @@ class PublishConfig:
     onnx: str | None = None
     """An already-exported ONNX. Validated, not re-exported."""
     video: str | None = None
-    """An MP4 of the policy running (e.g. from scripts/render_policy.py). Uploaded as replay.mp4."""
+    """An MP4 of the policy running. Uploaded as replay.mp4."""
 
     base_model: str | None = None
     """Remix: the Hub repo of the policy this one was trained from (warm start / fine-tune).
