@@ -167,11 +167,21 @@ FULL_COLLISION = CollisionCfg(
 # it. One actuator group with per-joint parameters, so all servos share the same
 # battery (see mjlab_microduck.bam_servos).
 METAL_GEAR_JOINTS_EXPR = r"(left|right)_hip_pitch|(left|right)_knee|neck_pitch"
+METAL_GEAR_PER_JOINT_MOTORS = ((METAL_GEAR_JOINTS_EXPR, "xl330m288t-MG"),)
+
+# Metal gears are the default (production robots have them; metal-gear policies
+# also run on all-plastic robots). To train as before (plastic-gear XL330 on
+# every joint), prefix the command with MICRODUCK_PLASTIC_GEARS=1 (forwarded to
+# HF Jobs). Recorded in the run's env cfg (actuator per_joint_motors = ()).
+PLASTIC_GEARS_ENV = "MICRODUCK_PLASTIC_GEARS"
+PLASTIC_GEARS = os.environ.get(PLASTIC_GEARS_ENV, "").strip().lower() in ("1", "true", "yes")
+if PLASTIC_GEARS:
+    print(f"[microduck] {PLASTIC_GEARS_ENV}=1: plastic-gear XL330 on every joint (no metal gears)")
 
 _BAM_ACTUATOR_KWARGS = dict(
     motor_name="xl330",
     model="m6",
-    per_joint_motors=((METAL_GEAR_JOINTS_EXPR, "xl330m288t-MG"),),
+    per_joint_motors=() if PLASTIC_GEARS else METAL_GEAR_PER_JOINT_MOTORS,
     target_names_expr=(r"^(?!passive_).*",),
     kp_fw=200.0,  # microduck's preserved firmware stiffness (microban uses 125)
     # vin_range=(6.9, 7.9),

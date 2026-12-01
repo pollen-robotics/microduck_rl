@@ -34,7 +34,10 @@ def ip():
 
 def test_cpu_bam_constants_mirror_training_cfg(ip):
     from bam.mjlab import BamActuator
-    from mjlab_microduck.robot.microduck_constants import _BAM_ACTUATOR_KWARGS as k
+    from mjlab_microduck.robot.microduck_constants import (
+        _BAM_ACTUATOR_KWARGS as k,
+        METAL_GEAR_PER_JOINT_MOTORS,
+    )
 
     assert ip.BAM_MOTOR_NAME == k["motor_name"]
     assert ip.BAM_MODEL == k["model"]
@@ -43,7 +46,9 @@ def test_cpu_bam_constants_mirror_training_cfg(ip):
     assert ip.BAM_VIN_DROP_GAIN_RANGE == k["vin_drop_gain_range"]
     assert ip.BAM_VIN_MIN == k["vin_min"]
     assert ip.BAM_MAX_CURRENT == k.get("max_current")
-    assert ip.BAM_PER_JOINT_MOTORS == k["per_joint_motors"]
+    # The training default (metal gears; MICRODUCK_PLASTIC_GEARS=1 → () there,
+    # --plastic-gears here).
+    assert ip.BAM_PER_JOINT_MOTORS == METAL_GEAR_PER_JOINT_MOTORS
     assert ip.BAM_DELAY_MIN_LAG == k["delay_min_lag"]
     assert ip.BAM_DELAY_MAX_LAG == k["delay_max_lag"]
     assert ip.BAM_STIFF_SOLREF_FRICTION == BamActuator._STIFF_SOLREF_FRICTION
@@ -153,3 +158,27 @@ def test_bam_command_delay_matches_training_lag(ip):
         if step > ip.BAM_DELAY_MAX_LAG:
             lags.append(step - int(ctrl.q_target[0]))
     assert set(lags) == set(range(ip.BAM_DELAY_MIN_LAG, ip.BAM_DELAY_MAX_LAG + 1))
+
+
+def test_metal_gears_on_exactly_the_five_production_joints(ip, bam_sim):
+    from mjlab_microduck import bam_servos
+    *_, names = bam_sim
+    motors = dict(zip(names, bam_servos.joint_motor_names(
+        names, ip.BAM_MOTOR_NAME, ip.BAM_PER_JOINT_MOTORS)))
+    metal = sorted(j for j, m in motors.items() if m == "xl330m288t-MG")
+    assert metal == sorted(["left_hip_pitch", "right_hip_pitch", "left_knee",
+                            "right_knee", "neck_pitch"])
+    assert all(m == "xl330" for j, m in motors.items() if j not in metal)
+
+
+def test_plastic_gears_flag_uses_xl330_everywhere(ip):
+    bam_model = ip.load_bam_model(ip.BAM_KP_FW, 7.4, ip.BAM_MAX_CURRENT)
+    _, _, ctrl, names = ip.load_mujoco_with_bam(
+        str(REPO / ip.MICRODUCK_XML), bam_model, 0.005, 0.1, ip.BAM_VIN_MIN,
+        per_joint_motors=(),
+    )
+    assert len(names) == 14
+    # Every per-joint parameter equals the plastic-gear xl330 value.
+    for key, p in ctrl.model.get_parameters().items():
+        ref = bam_model.get_parameters()[key].value
+        assert np.allclose(np.asarray(p.value, dtype=float), ref), key

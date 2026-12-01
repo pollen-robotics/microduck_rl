@@ -23,7 +23,9 @@ uv run share-training --wandb-run-path <...> --checkpoint N [--onnx hf://<policy
                                     # → training bundle (full .pt + provenance + teachers) in <owner>/microduck-training
 uv run train <TASK_ID> --init-checkpoint hf://<owner>/microduck-training/bundles/<exp>/<run>_<iter>
                                     # resume from a bundle (MICRODUCK_WARM_START=1 to warm-start another task)
-uv run scripts/infer_policy.py --walking out.onnx   # CPU MuJoCo deployment rehearsal (BAM M6 actuators + command delay as in training; --no-bam = XML PD)
+uv run scripts/infer_policy.py --walking out.onnx   # CPU MuJoCo deployment rehearsal (BAM M6 actuators + command delay as in training; --no-bam = XML PD;
+                                    #   --plastic-gears for policies trained with MICRODUCK_PLASTIC_GEARS=1)
+MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # opt-out: plastic-gear XL330 on all 14 joints (default = 5 metal-gear joints, see Invariants)
 uv run --with pytest pytest tests/
 ```
 
@@ -87,6 +89,32 @@ Never launch a long run without one.
   run on two different batteries. BAM parameters are `(J,)` tensors / arrays at
   runtime — never modify one in place (BAM's own `compute_frictions` did, and
   friction grew every step on the CPU path).
+- **Metal gears are the default servo model; all-plastic is an env-var opt-out.**
+  Production robots have metal-gear XL330-M288-T on exactly 5 joints: left/right
+  `hip_pitch`, left/right `knee`, `neck_pitch` (the other 9 are plastic gears).
+  Every task trains against that mix unless `MICRODUCK_PLASTIC_GEARS=1` (also
+  `true`/`yes`) is set, which gives plastic-gear `xl330` on all 14 joints — the
+  setup every policy before the metal-gear model was trained with. Metal-gear
+  policies also run on all-plastic robots, so there is normally no reason to opt
+  out; it exists for A/B comparisons and for reproducing/resuming older runs.
+  Mechanics and footguns:
+  - The flag lives in `robot/microduck_constants.py` (`PLASTIC_GEARS`,
+    `METAL_GEAR_PER_JOINT_MOTORS`) and is read ONCE AT IMPORT, so set it in the
+    environment of the command — not via a tyro CLI arg, not mid-process. Locked
+    by `tests/test_gear_models.py` (subprocess per case for that reason).
+  - `--hf-jobs` forwards it to the job (`hf_jobs.py`, like `MICRODUCK_WARM_START`).
+    Any new launcher (scripts, sweeps) must forward it too, or the remote run
+    silently trains metal gears.
+  - It is NOT stored in checkpoints. Resuming / warm-starting / `--init-checkpoint`
+    of a plastic-gear run without the variable switches that run to metal gears.
+    The run's env cfg (wandb config) records which one it was: actuator
+    `per_joint_motors` empty = plastic, the regex/`xl330m288t-MG` pair = metal.
+  - `play` follows the variable too (sim dynamics only; the ONNX is unaffected).
+    `scripts/infer_policy.py` does not read it: pass `--plastic-gears` there.
+    `infer_policy.BAM_PER_JOINT_MOTORS` must equal `METAL_GEAR_PER_JOINT_MOTORS`
+    (test-locked in `tests/test_infer_policy_bam.py`).
+  - If the production servo mix changes, edit `METAL_GEAR_JOINTS_EXPR` AND
+    `BAM_PER_JOINT_MOTORS` in `infer_policy.py`, and update the 5-joint test.
 - **Obs normalization is ON** → the normalizer must be baked into the ONNX.
   `scripts/export.py` does this; in-sim play hides the bug (it applies the
   normalizer anyway), so never hand-convert a checkpoint.

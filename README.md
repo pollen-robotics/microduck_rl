@@ -133,6 +133,15 @@ The split is `METAL_GEAR_JOINTS_EXPR` / `per_joint_motors` in
 per-joint parameters (`src/mjlab_microduck/bam_servos.py`): a BAM actuator owns the
 battery (per-env voltage, sag from the sum of its joints' torques), so two groups
 would give the joints two uncorrelated batteries each seeing only part of the load.
+Metal gears are the default: the production robots have them on those 5 joints,
+and metal-gear policies also run on all-plastic robots. To train with plastic gears
+on every joint (the previous setup), prefix the command:
+
+```bash
+MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # also forwarded with --hf-jobs
+uv run scripts/infer_policy.py --plastic-gears ...      # matching CPU rehearsal
+```
+
 The metal-gear model comes from BAM branch `xl330m288t-mg-rl` (pinned in
 `pyproject.toml`); its identification is documented in BAM
 (`docs/identification/current_limit.rst` on branch `xl330m288t-mg`).

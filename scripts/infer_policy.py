@@ -90,7 +90,8 @@ class BamCommandDelay:
         bam_ctrl.q_target[:] = self.history[-1 - lag]
 
 
-def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min):
+def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min,
+                         per_joint_motors=BAM_PER_JOINT_MOTORS):
     """Load the scene and hand every non-passive actuator to bam.mujoco.MujocoController.
 
     Mirrors bam.mjlab.BamActuator.edit_spec (what warp does at training time):
@@ -116,7 +117,7 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
     joint_names = [j for _, j in targets]
 
     carrier, joint_models, motor_names = bam_servos.resolve_joint_models(
-        joint_names, BAM_MOTOR_NAME, BAM_MODEL, BAM_PER_JOINT_MOTORS,
+        joint_names, BAM_MOTOR_NAME, BAM_MODEL, per_joint_motors,
         default_model=bam_model,
     )
     vin = bam_model.actuator.vin
@@ -1255,6 +1256,10 @@ def main():
                         help=f"Disable the BAM command delay ({BAM_DELAY_MIN_LAG}-{BAM_DELAY_MAX_LAG} "
                              "physics steps, as in training). Not the same as --delay, which "
                              "buffers policy actions in 20 ms policy steps.")
+    parser.add_argument("--plastic-gears", action="store_true",
+                        help="Plastic-gear XL330 on every joint (policies trained with "
+                             "MICRODUCK_PLASTIC_GEARS=1). Default: metal-gear XL330-M288-T on "
+                             "the hip pitches, knees and neck pitch, as in training.")
     parser.add_argument("--no-bam", action="store_true",
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
@@ -1337,7 +1342,8 @@ def main():
         bam_model = load_bam_model(args.kp_fw, args.vin, args.current_limit)
         vin_drop_gain = args.vin_drop_gain if args.vin_drop_gain > 0 else None
         model, data, bam_ctrl, _bam_names = load_mujoco_with_bam(
-            xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN)
+            xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN,
+            per_joint_motors=() if args.plastic_gears else BAM_PER_JOINT_MOTORS)
     else:
         model = mujoco.MjModel.from_xml_path(xml_path)
         model.opt.timestep = 0.005
