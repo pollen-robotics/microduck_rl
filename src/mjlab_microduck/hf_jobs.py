@@ -330,6 +330,9 @@ def submit(argv: list[str]) -> int:
     # behaves like the local run.
     if os.environ.get("MICRODUCK_WARM_START"):
         env["MICRODUCK_WARM_START"] = os.environ["MICRODUCK_WARM_START"]
+    # Servo-model opt-out (robot/microduck_constants.py): all-plastic gears.
+    if os.environ.get("MICRODUCK_PLASTIC_GEARS"):
+        env["MICRODUCK_PLASTIC_GEARS"] = os.environ["MICRODUCK_PLASTIC_GEARS"]
     secrets: dict[str, str] = {"HF_TOKEN": token}
 
     # Forward wandb credentials (env var, then ~/.netrc)
