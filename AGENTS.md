@@ -48,13 +48,17 @@ Never launch a long run without one.
 - `src/mjlab_microduck/robot/microduck/` — MJCF exports from Onshape
   (onshape-to-robot, one `config_mjcf_*.json` per model) + scenes + `add_backlash.py`.
   **Rebuilt 2026-12 (branch `mjcf-final-export`) from the final production CAD**
-  (15 joints incl. `mouth`, see "MJCF export" below). ONLY `robot_allcollisions.xml`
-  is exported from Onshape; `derive_variant.py` generates every other model and
-  scene from it and verifies them (identical physics, exact collision sets):
-  `walk` (soles; legs + power_support self-collision only), `groundcontact`
-  (soles, battery, hip_l, legs, head shells, jaw: the 2026-09 set), and the `_backlash` twins of
-  walk / groundcontact / allcollisions (`add_backlash.py`, 2° — the mouth too).
-  Never hand-edit a generated file; rollers not rebuilt yet. In `allcollisions`
+  (15 joints incl. `mouth`, see "MJCF export" below). Only TWO models are exported
+  from Onshape: `robot_allcollisions.xml` and `robot_allcollisions_rollers.xml`
+  (separate roller-skate assembly: roller_blade + 4 passive wheels
+  `passive_{L,R}{F,R}_wheel`, all spinning +y; the RR mate exports −y, flipped by
+  a sed in its config). `derive_variant.py` generates every other model and scene
+  from them and verifies them (identical physics, exact collision sets, rollers
+  == allcollisions outside the feet): `walk` (soles; legs + power_support
+  self-collision only), `groundcontact` (soles, battery, hip_l, legs, head shells,
+  jaw: the 2026-09 set), `groundcontact_rollers` (same with tires instead of
+  soles), and the `_backlash` twins (`add_backlash.py`, 2°, every servo incl. the
+  mouth; wheels untouched). Never hand-edit a generated file. In `allcollisions`
   every exposed part collides; XL330 housings (meshes `xl330_pg` / `xl330_mg`) are
   named `*_servo_collision` by `name_servo_collision_geoms` → VelStand's
   servo-impact sensor.
@@ -83,6 +87,9 @@ previous model before anything else touches them.
   (post_import_commands are GNU sed; macOS needs `brew install gnu-sed`).
   Copy `robot_<variant>.xml` + `assets/` into `microduck/`; delete the app's
   `scene.xml` / `robot.pkl`. Keep the zip: `--convert` needs the RAW meshes.
+  The two exports share most meshes; keep ONE copy (the allcollisions one) and
+  add only the roller-specific meshes (they differ by float noise between the
+  two Onshape assemblies).
 - **`ignore` rules are baked into robot.pkl by the app**: `--convert` does not
   re-apply them, so an `ignore` change needs a new app export. They match the
   Onshape instance name (lower-cased, last `<n>` dropped, fnmatch — use `?` for
@@ -106,8 +113,8 @@ previous model before anything else touches them.
   swallow neighbours → permanent fake contacts. Measure in the air at every
   keyframe with the mouth at −5/0/+30° and exclude only pairs that touch in
   EVERY pose (`allcollisions_contacts.xml` documents each one).
-- **After installing a re-export**: `uv run python src/mjlab_microduck/robot/microduck/derive_variant.py`
-  regenerates walk / groundcontact / backlash models and scenes (keyframes come
+- **After installing a re-export** (either model): `uv run python src/mjlab_microduck/robot/microduck/derive_variant.py`
+  regenerates walk / groundcontact / rollers / backlash models and scenes (keyframes come
   from `scene_allcollisions.xml`); a variant part name that matches nothing is an
   error (the old groundcontact config silently ignored misnamed parts).
 - **Checks before installing a re-export**: zip config == repo config; physics
