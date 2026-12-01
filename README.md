@@ -43,6 +43,8 @@ uv run publish --onnx output.onnx --repo <user>/microduck-<name> --kind episodic
 
 # drive the exported policy in CPU MuJoCo with the keyboard
 uv run scripts/infer_policy.py --walking output.onnx
+# macOS: MuJoCo's viewer must run under mjpython (ships with mujoco, already in the venv)
+uv run mjpython scripts/infer_policy.py --walking output.onnx
 ```
 
 Resume from a checkpoint:

@@ -433,17 +433,40 @@ class PolicyInference:
         print(f"Body IDs:")
         print(f"  trunk_base: id={self.trunk_base_id}")
 
-        # Joint information
-        self.n_joints = model.nu
+        # Joint information. The policy may drive fewer joints than the model
+        # actuates: a mouthless policy (61-D obs -> 14 actions) on a model with a
+        # `mouth` actuator drives the 14 others while the mouth holds
+        # self.mouth_target. A policy whose action size matches the model
+        # (64-D -> 15, or 14 on a mouthless model) drives everything.
+        act_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(model.nu)]
+        policy_act_dims = {
+            int(sess.get_outputs()[0].shape[-1]) for sess in vars(self).values()
+            if isinstance(sess, ort.InferenceSession)
+        }
+        if len(policy_act_dims) > 1:
+            raise ValueError(f"loaded policies disagree on the action size: {sorted(policy_act_dims)}")
+        policy_act_dim = policy_act_dims.pop() if policy_act_dims else model.nu
+        self.mouth_actuator = None
+        self.mouth_target = 0.0
+        if policy_act_dim == model.nu:
+            self.policy_actuators = list(range(model.nu))
+        elif "mouth" in act_names and policy_act_dim == model.nu - 1:
+            self.mouth_actuator = act_names.index("mouth")
+            self.policy_actuators = [i for i in range(model.nu) if i != self.mouth_actuator]
+            print(f"Mouthless policy ({policy_act_dim} actions) on a model with a mouth: "
+                  f"the mouth (actuator {self.mouth_actuator}) holds a fixed target")
+        else:
+            raise ValueError(f"policy outputs {policy_act_dim} actions, model has {model.nu} actuators {act_names}")
+        self.n_joints = len(self.policy_actuators)
 
         # For robots with passive/interspersed joints (e.g. roller skates), the actuated
         # joints are not contiguous in qpos/qvel. Compute the correct indices from the
         # actuator transmission joint IDs so extraction works for any joint ordering.
         self.joint_qpos_indices = [
-            int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
+            int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in self.policy_actuators
         ]
         self.joint_qvel_indices = [
-            int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
+            int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in self.policy_actuators
         ]
 
         # Default pose for the policy (flexed legs)
@@ -934,12 +957,23 @@ class PolicyInference:
             target_positions[5:9] += self.head_offset
         self.set_position_targets(target_positions)
 
+    def full_targets(self, policy_targets):
+        """Policy-joint targets -> one target per model actuator (the mouth, when
+        the policy does not drive it, gets self.mouth_target)."""
+        if self.mouth_actuator is None:
+            return np.asarray(policy_targets)
+        full = np.empty(self.model.nu)
+        full[self.policy_actuators] = policy_targets
+        full[self.mouth_actuator] = self.mouth_target
+        return full
+
     def set_position_targets(self, target_positions):
         """Send joint position targets to the actuators.
 
         BAM: the firmware position loop lives in the controller (ctrl is the
         motor TORQUE it writes on update()). Legacy: MuJoCo position actuators.
         """
+        target_positions = self.full_targets(target_positions)
         if self.bam_ctrl is not None:
             if self.bam_delay is not None:
                 self.bam_delay.command = np.array(target_positions, dtype=float)
@@ -1260,6 +1294,9 @@ def main():
                         help="Plastic-gear XL330 on every joint (policies trained with "
                              "MICRODUCK_PLASTIC_GEARS=1). Default: metal-gear XL330-M288-T on "
                              "the hip pitches, knees and neck pitch, as in training.")
+    parser.add_argument("--mouth", type=float, default=0.0,
+                        help="Mouth target [rad] when a mouthless (14-action) policy runs on a model "
+                             "with a mouth joint (closed -0.087, open 0.524; daemon default 0.0).")
     parser.add_argument("--no-bam", action="store_true",
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
@@ -1445,11 +1482,14 @@ def main():
     data.qpos[qpos_adr + 3:qpos_adr + 7] = [1, 0, 0, 0]
     for i, qpos_idx in enumerate(policy.joint_qpos_indices):
         data.qpos[qpos_idx] = policy.default_pose[i]
+    if policy.mouth_actuator is not None:
+        policy.mouth_target = args.mouth
+        data.qpos[model.jnt_qposadr[model.actuator_trnid[policy.mouth_actuator, 0]]] = args.mouth
     if bam_ctrl is not None:
         bam_ctrl.reset(data.qpos)   # clears voltage-drop state, q_target = current qpos
         if not args.no_bam_delay:
             policy.bam_delay = BamCommandDelay(BAM_DELAY_MIN_LAG, BAM_DELAY_MAX_LAG)
-            policy.bam_delay.reset(policy.default_pose)
+            policy.bam_delay.reset(policy.full_targets(policy.default_pose))
             print(f"BAM command delay: {BAM_DELAY_MIN_LAG}-{BAM_DELAY_MAX_LAG} physics steps "
                   f"({BAM_DELAY_MIN_LAG * 5}-{BAM_DELAY_MAX_LAG * 5} ms), as in training")
     policy.set_position_targets(policy.default_pose)

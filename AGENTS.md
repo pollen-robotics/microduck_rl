@@ -25,6 +25,9 @@ uv run train <TASK_ID> --init-checkpoint hf://<owner>/microduck-training/bundles
                                     # resume from a bundle (MICRODUCK_WARM_START=1 to warm-start another task)
 uv run scripts/infer_policy.py --walking out.onnx   # CPU MuJoCo deployment rehearsal (BAM M6 actuators + command delay as in training; --no-bam = XML PD;
                                     #   --plastic-gears for policies trained with MICRODUCK_PLASTIC_GEARS=1)
+                                    #   macOS: `uv run mjpython scripts/infer_policy.py ...` (the viewer needs mjpython).
+                                    #   A 61->14 policy on a model with a `mouth` joint drives the 14 others;
+                                    #   the mouth holds --mouth (rad, default 0.0). Action size read from the ONNX.
 MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # opt-out: plastic-gear XL330 on all 14 joints (default = 5 metal-gear joints, see Invariants)
 uv run --with pytest pytest tests/
 ```
