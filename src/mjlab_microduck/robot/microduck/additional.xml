@@ -3,6 +3,11 @@
         <geom group="3" contype="2" conaffinity="2"/>
     </default>
     <equality solref="0.002 1" solimp="0.99 0.999 0.0005 0.5 2"/>
+    <!-- Collision runs on each mesh's convex hull; the 2026-12 export's hulls
+         averaged ~870 vertices (max 3433). Capped at 64: CPU step 51 -> 39 us
+         (old model 42 us), geometric error median 0.25 mm / p95 1.05 mm / max
+         1.7 mm. Visual meshes are unaffected (the cap only applies to the hull). -->
+    <mesh maxhullvert="64"/>
 </default>
 <!-- <contact> -->
     <!-- Jaw collision mesh overlaps the bottom head shell by ~2cm because the closed -->
