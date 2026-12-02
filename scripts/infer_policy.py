@@ -1316,8 +1316,8 @@ def main():
                         help="Plastic-gear XL330 on every joint (policies trained with "
                              "MICRODUCK_PLASTIC_GEARS=1). Default: metal-gear XL330-M288-T on "
                              "the hip pitches, knees and neck pitch, as in training.")
-    parser.add_argument("--mouth", type=float, default=0.0,
-                        help="Mouth target [rad from HOME] (closed -0.087, open 0.524; daemon default 0.0): "
+    parser.add_argument("--mouth", type=float, default=MOUTH_CLOSED,
+                        help="Mouth target [rad from HOME] (closed -0.087 = the daemon's idle, open 0.524): "
                              "the mouth command of a 15-action (65-D obs) policy, or the fixed target the mouth "
                              "holds under a mouthless 14-action one.")
     parser.add_argument("--mouth-wave", type=float, default=0.0,

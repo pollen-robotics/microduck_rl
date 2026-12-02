@@ -5422,7 +5422,11 @@ class UniformPoseCommand(CommandTerm):
         # was present).
         if self.cfg.zero_command_prob > 0.0:
             zero_mask = torch.rand(n, device=self.device) < self.cfg.zero_command_prob
-            self._command[env_ids[zero_mask]] = 0.0
+            if self.cfg.idle_value is None:
+                self._command[env_ids[zero_mask]] = 0.0
+            else:
+                self._command[env_ids[zero_mask]] = torch.tensor(
+                    self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
 
 
 @dataclass(kw_only=True)
@@ -5430,8 +5434,10 @@ class UniformPoseCommandCfg(CommandTermCfg):
     """Per-dim uniform ranges; builds a UniformPoseCommand."""
     # Tuple of (lo, hi) per dim. Length defines the command dim.
     ranges: tuple[tuple[float, float], ...] = ()
-    # Probability that a resample yields the exact all-zero command.
+    # Probability that a resample yields the exact idle command: all zeros, or
+    # `idle_value` when set (the mouth idles CLOSED, -5 deg, not at HOME).
     zero_command_prob: float = 0.0
+    idle_value: tuple[float, ...] | None = None
 
     def build(self, env: ManagerBasedRlEnv) -> "UniformPoseCommand":
         return UniformPoseCommand(self, env)
@@ -5668,7 +5674,8 @@ def head_pose_tracking(
 # ─────────────────────────────────────────────────────────────────────────────
 
 MOUTH_CMD_RESAMPLE_S = (0.1, 2.0)  # syllable-fast changes as well as held open/closed
-MOUTH_ZERO_PROB = 0.2              # exact HOME (daemon default) — the idle state
+MOUTH_ZERO_PROB = 0.2              # exact idle = CLOSED (-5 deg): what the daemon commands when nobody
+                                   # drives the mouth; by design it squeezes what the mouth holds
 # Control experiments: MICRODUCK_MOUTH_FROZEN=1 pins the mouth command at HOME (the obs
 # slot stays, so the 65-D layout and checkpoints are unchanged; the tracking reward then
 # just holds the mouth at HOME). Isolates "training the mouth" from everything else.
@@ -5714,6 +5721,7 @@ def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15) -> Non
         ranges=((0.0, 0.0),) if frozen else
                ((_layout.MOUTH_CLOSED - _layout.MOUTH_HOME, _layout.MOUTH_OPEN - _layout.MOUTH_HOME),),
         zero_command_prob=1.0 if frozen else MOUTH_ZERO_PROB,
+        idle_value=None if frozen else (_layout.MOUTH_CLOSED - _layout.MOUTH_HOME,),
     )
     if frozen:
         print(f"[mdp] {MOUTH_FROZEN_ENV}=1: mouth command pinned at HOME (control experiment)")

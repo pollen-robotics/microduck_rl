@@ -137,6 +137,10 @@ previous model before anything else touches them.
 - **The mouth is a policy joint (since 2026-12).** The runtime writes the mouth
   target into the mouth command slot (talking, emotions); the policy moves the
   mouth (`mouth_tracking` reward, fast resampling) while keeping its balance.
+  The IDLE mouth command is CLOSED (−5°, the daemon's "nobody drives the mouth"),
+  not HOME (0): by design it squeezes what the mouth holds. Every env, tricks and
+  ground pick included, trains with a live mouth command, and the daemon feeds
+  skills the live command too.
   Legacy policies (61D → 14, before 2026-12) still exist on robots: the daemon
   tells the two families apart by the network's shape and holds the mouth
   itself under a legacy one; `infer_policy.py` does the same.

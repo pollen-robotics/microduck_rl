@@ -138,3 +138,12 @@ def test_mouth_frozen_switch_pins_the_command_at_home():
     out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True).stdout
     line = [l for l in out.splitlines() if l.startswith("RES")][-1]
     assert line == "RES ((0.0, 0.0),) 1.0"
+
+
+def test_mouth_idle_bucket_is_closed():
+    cfg = load_env_cfg("Mjlab-VelStand-Flat-MicroDuck")
+    m = cfg.commands["mouth"]
+    assert m.zero_command_prob > 0
+    assert m.idle_value == pytest.approx((layout.MOUTH_CLOSED - layout.MOUTH_HOME,))
+    # head / body keep the all-zero idle
+    assert getattr(cfg.commands["head_pose"], "idle_value", None) is None

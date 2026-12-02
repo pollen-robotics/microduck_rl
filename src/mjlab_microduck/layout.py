@@ -46,7 +46,8 @@ LEGS = LEFT_LEG + RIGHT_LEG
 NON_MOUTH = tuple(i for i in range(N_JOINTS) if i != MOUTH)
 
 # Mouth travel [rad], as the daemon drives it (duck-control model.rs): closed
-# -5 deg, fully open +30 deg; HOME (daemon default) 0.
+# -5 deg, fully open +30 deg; HOME (the joint's reference position) 0. The
+# daemon's IDLE mouth command is CLOSED, not HOME: -5 deg squeezes what it holds.
 MOUTH_CLOSED = -0.0872664626
 MOUTH_OPEN = 0.5235987756
 MOUTH_HOME = 0.0
