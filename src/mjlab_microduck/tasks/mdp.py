@@ -1879,6 +1879,40 @@ def coasting_reward(
     return at_speed * stillness
 
 
+def blade_glide_speed_reward(
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    vel_scale: float = 0.3,
+    bidirectional: bool = False,
+) -> torch.Tensor:
+    """Reward forward body speed proportional to commanded push — ice-skate twin
+    of :func:`wheel_speed_reward`.
+
+    Same shape as the roller reward (clamped command x tanh(speed / vel_scale)),
+    so every tuning note there transfers, but it measures the TRUNK's forward
+    velocity instead of wheel spin.
+
+    Why not the per-foot glide speed, which looks like the closer analogue: a
+    wheel cannot spin without the ground moving under it, but a blade slides
+    freely along its own axis, so paying per-foot glide is farmable by scissoring
+    the feet in opposite directions while the robot stays put. Trunk speed is not.
+
+    - ``bidirectional=False`` (default): forward only — silent for cmd_x < 0,
+      which :func:`braking_reward` handles.
+    - ``bidirectional=True``: reward speed in the COMMANDED direction with
+      magnitude |cmd_x|, so cmd_x < 0 means "skate backward" instead of "brake".
+    """
+    cmd_x = env.command_manager.get_command(command_name)[:, 0]
+    fwd_vel = env.scene["robot"].data.root_link_lin_vel_b[:, 0]
+
+    if bidirectional:
+        aligned = torch.sign(cmd_x) * fwd_vel
+        return torch.abs(cmd_x) * torch.tanh(torch.clamp(aligned, min=0.0) / vel_scale)
+    return torch.clamp(cmd_x, min=0.0) * torch.tanh(
+        torch.clamp(fwd_vel, min=0.0) / vel_scale
+    )
+
+
 def braking_reward(
     env: ManagerBasedRlEnv,
     command_name: str,
@@ -3349,6 +3383,53 @@ def expand_bam_friction_fields(
     exactly the fields declared by event functions via requires_model_fields,
     so every env using the BAM actuator must register this event.
     """
+
+
+@requires_model_fields("pair_friction")
+def randomize_ice_friction(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    ranges: tuple[float, float],
+    pair_names: tuple[str, ...] = ("ice_left_blade", "ice_right_blade"),
+):
+    """Per-episode ice-glide friction DR on the blade contact pairs (NON-accumulating).
+
+    Real ice varies a lot — hard cold rink vs soft wet surface is roughly
+    0.003 to 0.02 in sliding coefficient — and it is the least knowable number
+    in the whole ice-skate model, so it is the one worth randomizing.
+
+    Only ``pair_friction[..., 0]`` (slide ALONG the blade) is touched. The
+    across-blade coefficient is left alone: measured, lateral grip saturates by
+    ~1.5, so randomizing a 3.0 that is already deep in saturation would change
+    nothing. Writes absolute values, so it cannot accumulate across resets.
+
+    Both blades get the SAME sample per env — one robot skates on one rink.
+
+    ``mjlab.envs.mdp.dr.pair_friction`` cannot be used here: it resolves pairs
+    through ``Entity.indexing.pair_ids``, i.e. pairs declared inside the robot's
+    own spec, while these pairs reference the terrain geom and therefore live on
+    the composed SCENE spec (see ``add_ice_contact_pairs``).
+    """
+    model = env.sim.mj_model
+    pair_ids = []
+    for name in pair_names:
+        pid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_PAIR, name)
+        if pid < 0:
+            raise RuntimeError(
+                f"randomize_ice_friction: no contact pair named '{name}' — is "
+                "add_ice_contact_pairs wired as SceneCfg.spec_fn?"
+            )
+        pair_ids.append(pid)
+
+    if env_ids is None:
+        env_ids = torch.arange(env.num_envs, device=env.device)
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    pairs = torch.tensor(pair_ids, device=env.device, dtype=torch.long)
+
+    lo, hi = ranges
+    glide = torch.empty((len(env_ids), 1), device=env.device).uniform_(lo, hi)
+    env_grid, pair_grid = torch.meshgrid(env_ids, pairs, indexing="ij")
+    env.sim.model.pair_friction[env_grid, pair_grid, 0] = glide.expand_as(env_grid)
 
 
 def randomize_bam_friction(

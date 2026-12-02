@@ -54,6 +54,10 @@ from .microduck_velocity_rollers_env_cfg import (
     make_microduck_velocity_rollers_env_cfg,
     MicroduckRollersRlCfg,
 )
+from .microduck_velocity_ice_skate_env_cfg import (
+    make_microduck_velocity_ice_skate_env_cfg,
+    MicroduckIceSkateRlCfg,
+)
 from .microduck_velocity_swizzle_env_cfg import (
     make_microduck_velocity_swizzle_env_cfg,
     MicroduckSwizzleRlCfg,
@@ -181,6 +185,17 @@ register_mjlab_task(
     env_cfg=make_microduck_velocity_rollers_env_cfg(),
     play_env_cfg=make_microduck_velocity_rollers_env_cfg(play=True),
     rl_cfg=MicroduckRollersRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Ice-skate velocity task. Same recipe as the rollers, but the blades are rigid
+# capsules with an anisotropic blade/ice contact pair instead of passive wheels,
+# so this model has NO passive joints (plain 14-joint layout).
+register_mjlab_task(
+    task_id="Mjlab-Velocity-Flat-MicroDuck-IceSkate",
+    env_cfg=make_microduck_velocity_ice_skate_env_cfg(),
+    play_env_cfg=make_microduck_velocity_ice_skate_env_cfg(play=True),
+    rl_cfg=MicroduckIceSkateRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

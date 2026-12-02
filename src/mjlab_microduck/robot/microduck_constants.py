@@ -27,6 +27,9 @@ MICRODUCK_ALLCOLLISIONS_XML: Path = _ROBOT_DIR / "robot_allcollisions.xml"
 MICRODUCK_BALL_XML: Path = _ROBOT_DIR / "ball.xml"
 # Roller-skate model: 14 actuated joints + passive wheel hinges (passive_*wheel).
 MICRODUCK_GROUNDCONTACT_ROLLERS_XML: Path = _ROBOT_DIR / "robot_groundcontact_rollers.xml"
+# Ice-skate model: same 14 actuated joints as groundcontact (no passive joints),
+# feet replaced by rigid blades (left/right_foot_collision geoms on the blade mesh).
+MICRODUCK_GROUNDCONTACT_ICE_SKATE_XML: Path = _ROBOT_DIR / "robot_groundcontact_ice_skate.xml"
 # Backlash models: every servo joint gets an unactuated passive_<joint>_backlash
 # hinge in series (±1° play, 2° total). Exported via
 # config_mjcf_{groundcontact,walk}_backlash.json (add_backlash.py post-processor).
@@ -40,6 +43,7 @@ assert MICRODUCK_GROUNDCONTACT_XML.exists(), f"XML not found: {MICRODUCK_GROUNDC
 assert MICRODUCK_ALLCOLLISIONS_XML.exists(), f"XML not found: {MICRODUCK_ALLCOLLISIONS_XML}"
 assert MICRODUCK_BALL_XML.exists(), f"XML not found: {MICRODUCK_BALL_XML}"
 assert MICRODUCK_GROUNDCONTACT_ROLLERS_XML.exists(), f"XML not found: {MICRODUCK_GROUNDCONTACT_ROLLERS_XML}"
+assert MICRODUCK_GROUNDCONTACT_ICE_SKATE_XML.exists(), f"XML not found: {MICRODUCK_GROUNDCONTACT_ICE_SKATE_XML}"
 assert MICRODUCK_GROUNDCONTACT_BACKLASH_XML.exists(), f"XML not found: {MICRODUCK_GROUNDCONTACT_BACKLASH_XML}"
 assert MICRODUCK_WALK_BACKLASH_XML.exists(), f"XML not found: {MICRODUCK_WALK_BACKLASH_XML}"
 assert MICRODUCK_GROUNDCONTACT_ROLLERS_BACKLASH_XML.exists(), f"XML not found: {MICRODUCK_GROUNDCONTACT_ROLLERS_BACKLASH_XML}"
@@ -97,6 +101,10 @@ def get_allcollisions_backlash_spec() -> mujoco.MjSpec:
     return name_servo_collision_geoms(mujoco.MjSpec.from_file(str(MICRODUCK_ALLCOLLISIONS_BACKLASH_XML)))
 
 
+def get_ice_skate_spec() -> mujoco.MjSpec:
+    return mujoco.MjSpec.from_file(str(MICRODUCK_GROUNDCONTACT_ICE_SKATE_XML))
+
+
 def get_ball_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(MICRODUCK_BALL_XML))
 
@@ -145,6 +153,94 @@ FULL_COLLISION = CollisionCfg(
     priority={r"^(left|right)_foot_collision$": 1},
     friction={r"^(left|right)_foot_collision$": (1.0,)},
 )
+
+# ── Ice-skate blade contact ───────────────────────────────────────────────────
+# A skate glides along its blade and bites across it. That is ANISOTROPIC
+# friction, and MuJoCo only expresses it through a <contact><pair> (5 friction
+# coefficients: slide1, slide2, spin, roll1, roll2 — a geom carries just 3, with
+# a SINGLE sliding value). The catch is which direction slide1 points: the
+# contact frame comes from the collision routine, and against a plane it is
+# world-locked for boxes / meshes / cylinders / ellipsoids (tan1 stays [0 1 0]
+# however the blade is yawed). The plane/CAPSULE routine is the exception — it
+# builds the frame from the capsule axis. Hence the blade collision geom is a
+# capsule laid along the contact edge (see add_blade_capsules.py); measured
+# |blade_axis . tan1| = 1.0000 across yaw/roll/pitch, on MuJoCo CPU and on
+# MuJoCo Warp.
+#
+# Measured on the standing robot, launched at 0.5 m/s (scripts/ice_skate_bench.py):
+# 40 cm of glide along the blade vs 2.0 cm across — a 20x ratio, where the roller
+# model reaches 6x through its wheels. Identical on MuJoCo CPU and on Warp, but
+# only with the ELLIPTIC friction cone the env cfg sets — see there.
+ICE_GLIDE_FRICTION = 0.006
+"""Sliding friction ALONG the blade. Real ice is 0.005-0.01; 0.02 already costs
+~20% of the glide distance."""
+ICE_EDGE_FRICTION = 3.0
+"""Sliding friction ACROSS the blade (the edge biting). This is the coefficient
+that matters: it also supplies the yaw resistance, through the lever arm between
+the two blades. Lateral grip saturates by ~1.5, so 3.0 is comfortably strong."""
+ICE_SPIN_FRICTION = 0.005
+"""Torsional friction about the contact normal — left at MuJoCo's default, and
+INERT: the pairs run at condim=3, which has no torsional dimension.
+
+Two independent reasons not to reach for it. Measured, it is a dead lever: 3
+rad/s of yaw dies in 4-5 deg for anything from 0.005 to 1.0, because a capsule's
+contact patch is tiny and the yaw resistance really comes from ICE_EDGE_FRICTION
+acting through the separation between the two blades. And raising the pairs to
+condim=4 (the only way to activate it) makes MuJoCo WARP diverge to NaN on the
+first step of this robot — reproducible, while MuJoCo CPU runs the same model at
+2 N of contact force. Training runs on Warp, so condim=3 it is."""
+
+TERRAIN_GEOM_NAME = "terrain"
+"""mjlab's flat ground-plane geom (TerrainEntity._import_ground_plane), attached
+to the scene without a prefix."""
+
+# The blade capsules keep an ISOTROPIC glide friction at geom level. That governs
+# self-collisions and any contact without an explicit pair, and makes the model
+# degrade to "slippery narrow foot" rather than "grippy" if the pairs are ever
+# missing. condim=3 carries the two tangential directions the pairs need — see
+# ICE_SPIN_FRICTION for why not 4.
+ICE_SKATE_COLLISION = CollisionCfg(
+    geom_names_expr=[".*_collision"],
+    condim={r"^(left|right)_foot_collision$": 3, ".*_collision": 1},
+    priority={r"^(left|right)_foot_collision$": 1},
+    friction={r"^(left|right)_foot_collision$": (ICE_GLIDE_FRICTION, ICE_SPIN_FRICTION)},
+)
+
+
+def add_ice_contact_pairs(spec: mujoco.MjSpec) -> None:
+    """Declare the anisotropic blade/ice contact pairs on a COMPOSED scene spec.
+
+    Wired as ``SceneCfg.spec_fn``, which mjlab calls after the terrain and the
+    entities are attached but before compilation — the only point where both the
+    robot's foot geoms (prefixed ``robot/``) and the terrain geom exist.
+
+    Idempotent, and it fails loudly rather than silently skipping: a missing pair
+    would leave the blades isotropic, which trains a completely different robot.
+    """
+    geom_names = {g.name for g in spec.geoms}
+    if TERRAIN_GEOM_NAME not in geom_names:
+        raise RuntimeError(
+            f"ice contact pairs: no '{TERRAIN_GEOM_NAME}' geom in the scene "
+            "(flat terrain expected; a terrain_generator names its geoms differently)"
+        )
+    existing = {p.name for p in spec.pairs}
+    for side in ("left", "right"):
+        foot = f"robot/{side}_foot_collision"
+        if foot not in geom_names:
+            raise RuntimeError(f"ice contact pairs: no '{foot}' geom in the scene")
+        name = f"ice_{side}_blade"
+        if name in existing:
+            continue
+        spec.add_pair(
+            name=name,
+            geomname1=TERRAIN_GEOM_NAME,
+            geomname2=foot,
+            # condim=3 = normal + BOTH tangential directions, which is all the
+            # anisotropy needs. 4 would add torsion and diverge under Warp.
+            condim=3,
+            # [slide_along_blade, slide_across_blade, spin, roll1, roll2]
+            friction=[ICE_GLIDE_FRICTION, ICE_EDGE_FRICTION, ICE_SPIN_FRICTION, 1e-4, 1e-4],
+        )
 
 # -- Old actuator (XML position, MuJoCo built-in PD + friction) --
 # actuators = DelayedActuatorCfg(
@@ -330,6 +426,21 @@ MICRODUCK_WALK_ROLLERS_ROBOT_CFG = EntityCfg(
     spec_fn=get_walk_rollers_spec,
     init_state=HOME_FRAME,
     collisions=(),  # roller wheel collision geoms have no explicit names; XML defaults apply
+    articulation=EntityArticulationInfoCfg(
+        actuators=(actuators,),
+        soft_joint_pos_limit_factor=0.9,
+    ),
+)
+
+# Ice-skate robot: the plain 14-joint model (no passive joints at all — the
+# blades are rigid), with each blade's collision mesh swapped for a capsule so
+# the anisotropic ice pairs work. Everything else mirrors the walk/groundcontact
+# robots, so ctrl idx == joint idx here and the `_servo_joint_ids` helpers are
+# the identity.
+MICRODUCK_ICE_SKATE_ROBOT_CFG = EntityCfg(
+    spec_fn=get_ice_skate_spec,
+    init_state=HOME_FRAME,
+    collisions=(ICE_SKATE_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(actuators,),
         soft_joint_pos_limit_factor=0.9,
