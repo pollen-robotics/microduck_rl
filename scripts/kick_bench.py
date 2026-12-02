@@ -50,6 +50,7 @@ def build_env(foot, num_envs, device, seed):
     for k in [k for k in cfg.terminations if k != "nan_state"]:
         cfg.terminations.pop(k)
     cfg.events.pop("push_robot", None)
+    cfg.events.pop("head_start", None)  # the head start is set by --head (set_head_start)
     for k in [k for k, c in cfg.curriculum.items() if (c.params or {}).get("event_name") == "push_robot"]:
         cfg.curriculum.pop(k)
     for c in cfg.commands.values():

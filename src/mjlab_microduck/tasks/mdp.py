@@ -4656,6 +4656,38 @@ def randomize_servo_joints_uniform(
     asset.write_joint_velocity_to_sim(torch.zeros_like(pos), env_ids=env_ids)
 
 
+def randomize_neck_start(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    offset_range: tuple = (0.6, 0.6, 1.5, 0.25),
+    prob: float = 1.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+):
+    """Start the neck/head joints (layout.NECK order: neck_pitch, head_pitch, head_yaw,
+    head_roll) away from HOME: with probability ``prob`` per env, each joint is offset
+    from its default by U(-r, r) (``offset_range`` [rad], clamped to the joint limits),
+    velocity zeroed. Episodic skills are triggered from a walk with the head wherever
+    the head command left it; the policy must cope with any head start.
+
+    Run it AFTER ``reset_robot_joints`` (which it overrides on the neck only)."""
+    asset: Entity = env.scene[asset_cfg.name]
+    servo = _servo_joint_ids(env, asset)
+    ids = torch.as_tensor([servo[i] for i in _layout.NECK], device=env.device, dtype=torch.long)
+    n = len(env_ids)
+    lim = torch.as_tensor(offset_range, device=env.device, dtype=torch.float32)
+    off = (torch.rand(n, len(ids), device=env.device) * 2.0 - 1.0) * lim
+    off = off * (torch.rand(n, 1, device=env.device) < prob).float()
+    target = asset.data.default_joint_pos[env_ids][:, ids] + off
+    jl = asset.data.joint_pos_limits[env_ids][:, ids]
+    target = torch.minimum(torch.maximum(target, jl[..., 0]), jl[..., 1])
+    pos = asset.data.joint_pos[env_ids].clone()
+    vel = asset.data.joint_vel[env_ids].clone()
+    pos[:, ids] = target
+    vel[:, ids] = 0.0
+    asset.write_joint_position_to_sim(pos, env_ids=env_ids)
+    asset.write_joint_velocity_to_sim(vel, env_ids=env_ids)
+
+
 def maybe_set_random_prone_orientation(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
