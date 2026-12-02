@@ -344,7 +344,12 @@ def test_runner_cfg_uses_expert_bc():
         assert tuple(alg.bc_cfg["gravity_slice"]) == layout.OBS["gravity"] == (3, 6)
         assert tuple(alg.bc_cfg["twist_slice"]) == layout.OBS["twist"] == (51, 54)
         assert alg.bc_cfg["exclude_mouth"] is True
-        assert alg.bc_cfg["wandb_run_path"].endswith("69u48n8l")  # alpha_stand.onnx's run
+        if vs.ENABLE_BASELINE_STAND_TEACHER:
+            # 2026-12: the baseline velstand teaches the get-up (alpha_stand is weaker on the new model)
+            assert alg.bc_cfg["wandb_run_path"].endswith("j3tf601c") and alg.bc_cfg["hf_checkpoint"] is None
+        else:
+            assert alg.bc_cfg["wandb_run_path"].endswith("69u48n8l")  # alpha_stand.onnx's run
+        assert alg.bc_cfg["max_teacher_head_yaw"] == vs.TEACHER_MAX_HEAD_YAW
 
 
 def test_fallen_mask_from_obs():
@@ -592,3 +597,13 @@ def test_anchor_yaw_remap_wired():
         assert all(list(r) == sorted(r) and r[0] > 0 for r in t[key])            # monotone, never maps a turn to 0
     cfg = vs.make_microduck_velstand_env_cfg()
     assert cfg.rewards["track_yaw_fine"].weight > 0 and cfg.commands["twist"].turn_in_place_min_frac == vs.YAW_REMAP_TURN_IN_PLACE_MIN_FRAC
+
+
+
+def test_bc_leaves_head_yaw_beyond_the_teachers_to_ppo():
+    """Frames whose head-yaw command exceeds max_teacher_head_yaw get no BC label at all."""
+    from mjlab_microduck.tasks import distill
+    import inspect
+    src = inspect.getsource(distill.PpoWithExpertBc._bc_update)
+    assert 'layout.OBS["head_pose"][0] + 2' in src and "~beyond" in src
+    assert layout.JOINT_NAMES.index("head_yaw") == layout.NECK[2]  # head_pose order = neck joints order

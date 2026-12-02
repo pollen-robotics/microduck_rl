@@ -308,6 +308,21 @@ ENABLE_EXPERT_BC = True
 EXPERT_BC_COEF = 1.0
 EXPERT_BC_GATE_TILT_DEG = 35.0
 
+# Stand teacher on the 2026-12 model. alpha_stand (69u48n8l@9750, the default teacher)
+# was trained on the old, 11 % lighter model; on the new one it gets up WORSE than the
+# baseline student it teaches (velstand_bench, 128 envs: random-joint face-up / side
+# 80 / 83 % vs 89 / 91 %, HOME face-up / side 92 / 88 % vs 100 / 100 %, p90 get-up 4.0 s
+# vs 1.4 s), and every fine-tune (VS-1 with the mouth, VS-2 without) drifted toward it:
+# -8-12 points of get-up. The baseline itself (velstand_metalgears_2999 = j3tf601c@2999,
+# robot-tested) teaches the fallen frames instead; it is a legacy 61->14 policy, extended
+# on load like any teacher. The walk anchor is unchanged.
+ENABLE_BASELINE_STAND_TEACHER = True
+STAND_TEACHER_WANDB = "pollen-robotics/mjlab_microduck/j3tf601c"
+STAND_TEACHER_CHECKPOINT = "model_2999.pt"
+# Both teachers saw head-yaw commands up to the old cap (1.40 rad); beyond it their labels
+# are out of distribution (the head-yaw range is now ±2.96), so those frames go to PPO.
+TEACHER_MAX_HEAD_YAW = 1.40
+
 # Body control (2026-10, branch improve_velstand2). The deployed velstand ignores
 # body commands entirely (measured: 0 mm / 0° response — the inherited velocity
 # recipe keeps body_pose at weight 0 with ±5 mm/±0.05 alive ranges, and the walk
@@ -999,6 +1014,9 @@ MicroduckVelStandRlCfg = RslRlOnPolicyRunnerCfg(
             **({"unanchor_turn_in_place": True} if ENABLE_YAW_FIX else {}),
             **({"anchor_yaw_remap": ANCHOR_YAW_REMAP} if ENABLE_ANCHOR_YAW_REMAP else {}),
             **({"expert_mask_cols": TEACHER_MASK_COLS, "expert_mask_tilt_deg": TEACHER_MASK_TILT_DEG} if ENABLE_JOINT_MASKED_TEACHER else {}),
+            **({"wandb_run_path": STAND_TEACHER_WANDB, "checkpoint_name": STAND_TEACHER_CHECKPOINT,
+                "hf_checkpoint": None, "checkpoint_path": None} if ENABLE_BASELINE_STAND_TEACHER else {}),
+            "max_teacher_head_yaw": TEACHER_MAX_HEAD_YAW,
         } if ENABLE_EXPERT_BC else None,
     ),
     wandb_project="mjlab_microduck",

@@ -84,6 +84,9 @@ def default_bc_cfg() -> dict:
         "gravity_slice": layout.OBS["gravity"],  # projected gravity in the actor obs
         "twist_slice": layout.OBS["twist"],      # twist command slot → zeroed for the stand expert
         "exclude_mouth": True,     # BC loss on the 14 non-mouth actions only (layout.NON_MOUTH)
+        # Frames whose head-yaw command is beyond what the teachers were trained on are left to
+        # PPO (both teachers): out-of-distribution labels taught walking backward (2026-12).
+        "max_teacher_head_yaw": None,
         # Walk anchor (run-3 lesson): the warm-start walk teaches frames with tilt < anchor_tilt_deg.
         "anchor_wandb_run_path": "pollen-robotics/mjlab_microduck/441tzs6d",
         "anchor_checkpoint_name": "model_3750.pt",
@@ -313,6 +316,12 @@ class PpoWithExpertBc(PPO):
         if cfg.get("unanchor_turn_in_place"):
             turn_free = turn_in_place_mask(flat, tuple(cfg["twist_slice"]))
             upright = upright & ~turn_free
+        if cfg.get("max_teacher_head_yaw") is not None:
+            col = layout.OBS["head_pose"][0] + 2  # head_yaw delta
+            beyond = flat[:, col].abs() > cfg["max_teacher_head_yaw"]
+            fallen = fallen & ~beyond
+            upright = upright & ~beyond
+            body_teach = body_teach & ~beyond
         stats = {"expert_bc_fallen_frac": fallen.float().mean().item(), "expert_bc_anchor_frac": upright.float().mean().item(),
                  "expert_bc_body_teach_frac": body_teach.float().mean().item(),
                  "expert_bc_turn_free_frac": turn_free.float().mean().item()}
