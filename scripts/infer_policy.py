@@ -190,6 +190,14 @@ DEFAULT_POSE = np.array([
     0.0049,   # right_knee
     -0.4530,  # right_ankle
 ], dtype=np.float32)
+# By joint name (the mouth, a policy joint since 2026-12, at 0 = the daemon's default):
+# policies get their default pose by actuator NAME, so the 14-joint (mouthless) and
+# 15-joint layouts both work on either model.
+_DEFAULT_POSE_NAMES = ("left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+                       "neck_pitch", "head_pitch", "head_yaw", "head_roll",
+                       "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle")
+DEFAULT_POSE_BY_NAME = {**dict(zip(_DEFAULT_POSE_NAMES, DEFAULT_POSE.tolist())), "mouth": 0.0}
+MOUTH_CLOSED, MOUTH_OPEN = -0.0872664626, 0.5235987756  # rad (layout.py / daemon model.rs)
 
 
 class TerminalInput:
@@ -470,7 +478,12 @@ class PolicyInference:
         ]
 
         # Default pose for the policy (flexed legs)
-        self.default_pose = DEFAULT_POSE[:self.n_joints]
+        self.policy_joint_names = [act_names[i] for i in self.policy_actuators]
+        self.default_pose = np.array([DEFAULT_POSE_BY_NAME[n] for n in self.policy_joint_names], dtype=np.float32)
+        # A 15-joint policy (65-D obs) drives the mouth itself and reads its target from
+        # the mouth command slot, appended after the 13-D command block (layout.py).
+        self.mouth_in_policy = "mouth" in self.policy_joint_names
+        self.mouth_cmd = 0.0
         print(f"Number of actuators: {self.n_joints}")
         print(f"Default pose: {self.default_pose}")
         print(f"Action scale: {self.action_scale}")
@@ -753,6 +766,8 @@ class PolicyInference:
         obs.append(self.get_joint_vel())
         obs.append(self.last_action)
         obs.append(self.command)
+        if self.mouth_in_policy:
+            obs.append(np.array([self.mouth_cmd], dtype=np.float32))
 
         return np.concatenate(obs).astype(np.float32)
 
@@ -956,6 +971,13 @@ class PolicyInference:
             target_positions = target_positions.copy()
             target_positions[5:9] += self.head_offset
         self.set_position_targets(target_positions)
+
+    def set_mouth(self, value: float):
+        """Mouth target [rad from HOME]: the command of a mouth-driving policy, or the
+        fixed target the mouth holds under a mouthless one."""
+        value = float(np.clip(value, MOUTH_CLOSED, MOUTH_OPEN))
+        self.mouth_cmd = value
+        self.mouth_target = value
 
     def full_targets(self, policy_targets):
         """Policy-joint targets -> one target per model actuator (the mouth, when
@@ -1295,8 +1317,12 @@ def main():
                              "MICRODUCK_PLASTIC_GEARS=1). Default: metal-gear XL330-M288-T on "
                              "the hip pitches, knees and neck pitch, as in training.")
     parser.add_argument("--mouth", type=float, default=0.0,
-                        help="Mouth target [rad] when a mouthless (14-action) policy runs on a model "
-                             "with a mouth joint (closed -0.087, open 0.524; daemon default 0.0).")
+                        help="Mouth target [rad from HOME] (closed -0.087, open 0.524; daemon default 0.0): "
+                             "the mouth command of a 15-action (65-D obs) policy, or the fixed target the mouth "
+                             "holds under a mouthless 14-action one.")
+    parser.add_argument("--mouth-wave", type=float, default=0.0,
+                        help="Oscillate the mouth target between --mouth and fully open at this frequency [Hz] "
+                             "(talking-like; 0 = off).")
     parser.add_argument("--no-bam", action="store_true",
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
@@ -1482,9 +1508,10 @@ def main():
     data.qpos[qpos_adr + 3:qpos_adr + 7] = [1, 0, 0, 0]
     for i, qpos_idx in enumerate(policy.joint_qpos_indices):
         data.qpos[qpos_idx] = policy.default_pose[i]
-    if policy.mouth_actuator is not None:
-        policy.mouth_target = args.mouth
-        data.qpos[model.jnt_qposadr[model.actuator_trnid[policy.mouth_actuator, 0]]] = args.mouth
+    policy.set_mouth(args.mouth)
+    _mouth_j = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "mouth")
+    if _mouth_j >= 0:
+        data.qpos[model.jnt_qposadr[_mouth_j]] = policy.mouth_cmd
     if bam_ctrl is not None:
         bam_ctrl.reset(data.qpos)   # clears voltage-drop state, q_target = current qpos
         if not args.no_bam_delay:
@@ -1497,7 +1524,7 @@ def main():
 
     # Verify observation size
     test_obs = policy.get_observations()
-    cmd_dim = 13 if policy.new_cmd_obs else 3
+    cmd_dim = (13 if policy.new_cmd_obs else 3) + (1 if policy.mouth_in_policy else 0)
     expected_obs_size = 3 + 3 + policy.n_joints + policy.n_joints + policy.n_joints + cmd_dim
     breakdown = (
         f"3(ang_vel) + 3(proj_grav) + {policy.n_joints}(joint_pos) + "
@@ -1787,6 +1814,9 @@ def main():
 
                 policy.update_ground_pick_phase(actual_dt)
                 policy.update_behavior(actual_dt)
+                if args.mouth_wave > 0:  # talking-like mouth motion between --mouth and fully open
+                    _mid = 0.5 * (args.mouth + MOUTH_OPEN); _amp = 0.5 * (MOUTH_OPEN - args.mouth)
+                    policy.set_mouth(_mid - _amp * np.cos(2 * np.pi * args.mouth_wave * control_step_count * 0.02))
 
                 if policy_enabled:
                     action = policy.infer()

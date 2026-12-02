@@ -97,8 +97,9 @@ BALL_TARGET_SPEED = 1.0
 # Trunk standing height (measured natural equilibrium at HOME — see standup env).
 STAND_Z = 0.115
 
-_LEG_JOINTS  = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
-_NECK_JOINTS = [5, 6, 7, 8]
+from mjlab_microduck import layout as _layout
+_LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS = list(_layout.NECK)
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
@@ -384,6 +385,9 @@ def make_microduck_ball_kick_env_cfg(
         cfg.observations[group].terms["body_command"] = ObservationTermCfg(
             func=microduck_mdp.zero_command_padding, params={"dim": 6},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # CRITIC-ONLY ball state (asymmetric actor-critic): the actor stays blind
     # to the ball (no ball sensing on the real robot), the critic uses it to

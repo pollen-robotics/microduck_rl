@@ -78,8 +78,9 @@ SITTING_JOINT_OVERRIDES = {
     13:  0.0,      # right ankle      (HOME -0.4530)
 }
 
-_LEG_JOINTS  = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
-_NECK_JOINTS = [5, 6, 7, 8]
+from mjlab_microduck import layout as _layout
+_LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS = list(_layout.NECK)
 
 # Trunk height targets (m).
 # SIT_Z matches the sit env's measured seated equilibrium (trunk z at rest in
@@ -654,6 +655,9 @@ def make_microduck_standup_env_cfg(
             cfg.observations[group].terms["body_command"] = ObservationTermCfg(
                 func=microduck_mdp.zero_command_padding, params={"dim": 6},
             )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # ── Command: tiny noise around zero (kept for obs-shape parity) ──────────
     command = cfg.commands["twist"]

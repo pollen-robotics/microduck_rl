@@ -110,8 +110,9 @@ SITTING_TARGET_OVERRIDES = {
     13:  0.0,      # right ankle      (HOME -0.4530)
 }
 
-_LEG_JOINTS  = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
-_NECK_JOINTS = [5, 6, 7, 8]
+from mjlab_microduck import layout as _layout
+_LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS = list(_layout.NECK)
 
 # Trunk height targets (m) — both MEASURED in sim, never carried across robot
 # or keyframe changes (sit run-1 / standup lessons).
@@ -592,6 +593,9 @@ def make_microduck_sitstand_env_cfg(
         cfg.observations[group].terms["body_command"] = ObservationTermCfg(
             func=microduck_mdp.zero_command_padding, params={"dim": 6},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # ── Command: sit/stand posture flag in the twist slot ────────────────────
     # cmd = [sit_flag, 0, 0]; dwell-time resampling flips the posture mid-

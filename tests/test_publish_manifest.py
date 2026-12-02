@@ -84,9 +84,11 @@ def _tiny_policy(path: Path, obs_len: int = m.OBS_LEN, action_len: int = m.ACTIO
 
 
 def test_constants_are_the_daemons():
-    """`duck_ipc_proto`: POLICY_OBS_LEN 61, POLICY_ACTION_LEN 14, ROBOT_MODEL microduck. A drift
-    here is a refusal on every robot, before the download."""
-    assert (m.OBS_LEN, m.ACTION_LEN) == (61, 14)
+    """`duck_ipc_proto`: 65 -> 15 since the 2026-12 mouth (legacy 61 -> 14 still accepted),
+    ROBOT_MODEL microduck. A drift here is a refusal on every robot, before the download."""
+    from mjlab_microduck import layout
+    assert (m.OBS_LEN, m.ACTION_LEN) == (layout.OBS_LEN, layout.ACTION_LEN) == (65, 15)
+    assert (m.LEGACY_OBS_LEN, m.LEGACY_ACTION_LEN) == (layout.LEGACY_OBS_LEN, layout.LEGACY_ACTION_LEN) == (61, 14)
     assert m.ROBOT["model"] == "microduck"
     assert m.MODEL_API == 1
     assert m.SCHEMA_VERSION == 2
@@ -143,7 +145,8 @@ def test_an_episodic_manifest_is_a_loadable_skill():
     )
     m.validate_manifest(built)
     assert built["schema_version"] == 2
-    assert (built["obs_len"], built["action_len"], built["model_api"]) == (61, 14, 1)
+    assert (built["obs_len"], built["action_len"], built["model_api"]) == (65, 15, 1)
+    assert "mouth" in built["command"]
     assert built["robot"] == m.ROBOT
     assert built["command"]["encoding"] == "constant"
     assert built["command"]["idle"] == [0.0, 0.0, 0.0]
@@ -241,11 +244,28 @@ def test_a_bad_base_model_is_refused(base):
 # -- the ONNX gate ------------------------------------------------------------------------------
 
 
-def test_a_61_to_14_graph_passes_and_smoke_runs(tmp_path):
+def test_a_65_to_15_graph_passes_and_smoke_runs(tmp_path):
     path = _tiny_policy(tmp_path / "policy.onnx")
+    shape = m.check_onnx(path)
+    assert (shape.obs_len, shape.action_len) == (65, 15)
+    m.smoke_run_onnx(path)
+
+
+def test_a_legacy_61_to_14_graph_still_passes_and_gets_a_legacy_manifest(tmp_path):
+    path = _tiny_policy(tmp_path / "legacy.onnx", obs_len=61, action_len=14)
     shape = m.check_onnx(path)
     assert (shape.obs_len, shape.action_len) == (61, 14)
     m.smoke_run_onnx(path)
+    built = m.build_manifest(name="old-walk", kind="perpetual", description="Walks.", obs_len=61, action_len=14)
+    m.validate_manifest(built)
+    assert (built["obs_len"], built["action_len"]) == (61, 14) and "mouth" not in built["command"]
+
+
+def test_mixed_shapes_are_refused():
+    with pytest.raises(m.ManifestError):
+        m.validate_manifest({"obs_len": 65, "action_len": 14})
+    with pytest.raises(m.ManifestError):
+        m.build_manifest(name="x", kind="perpetual", description="x", obs_len=61, action_len=15)
 
 
 def test_a_legacy_51d_graph_is_refused_before_upload(tmp_path):
@@ -256,7 +276,7 @@ def test_a_legacy_51d_graph_is_refused_before_upload(tmp_path):
 
 def test_a_wrong_action_width_is_refused(tmp_path):
     path = _tiny_policy(tmp_path / "wide.onnx", action_len=16)
-    with pytest.raises(m.ManifestError, match="16 actions"):
+    with pytest.raises(m.ManifestError, match="-> 16"):
         m.check_onnx(path)
 
 

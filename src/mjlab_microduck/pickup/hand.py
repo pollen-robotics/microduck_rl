@@ -306,14 +306,14 @@ class VirtualHand:
 def add_hand_to_spec(spec, trunk_body: str = "robot/trunk_base", timeconst: float = 0.03, dampratio: float = 1.0,
                      head_body: str | None = None):
     """Add the mocap hand + (inactive) soft welds hand↔trunk ("pickup_hand_weld") and, if
-    ``head_body`` is given (default: the trunk's prefix + "jaw_soft"), hand↔head
+    ``head_body`` is given (default: the trunk's prefix + "bottom_head_shell"), hand↔head
     ("pickup_hand_weld_head"). Relative pose identity: the hand pose IS the gripped body's target."""
     import mujoco
     hand = spec.worldbody.add_body(name="pickup_hand", mocap=True)
     hand.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.012, 0, 0], contype=0, conaffinity=0,
                   rgba=[1.0, 0.6, 0.2, 0.0], group=5)
     if head_body is None:
-        head_body = trunk_body.rsplit("trunk_base", 1)[0] + "jaw_soft"
+        head_body = trunk_body.rsplit("trunk_base", 1)[0] + "bottom_head_shell"
     for name, body in (("pickup_hand_weld", trunk_body), ("pickup_hand_weld_head", head_body)):
         eq = spec.add_equality(type=mujoco.mjtEq.mjEQ_WELD, objtype=mujoco.mjtObj.mjOBJ_BODY,
                                name1="pickup_hand", name2=body, active=False)

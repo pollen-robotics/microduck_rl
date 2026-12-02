@@ -12,7 +12,7 @@
 
 Either way the repo gets `policy.onnx`, a schema-2 `manifest.json` and a README (plus `replay.mp4`
 when given `--video`, which the Hub's replay widget shows), the file is
-checked for the 61 -> 14 shape and smoke-run before anything is uploaded, and an existing
+checked for the 65 -> 15 shape (or legacy 61 -> 14) and smoke-run before anything is uploaded, and an existing
 `policy.onnx` is not overwritten without `--force`. `--dry-run` writes the repo contents to a
 local directory and stops.
 """
@@ -212,6 +212,8 @@ def run(cfg: PublishConfig) -> int:
             slot=cfg.slot,
             command_help=command_help,
             training=training,
+            obs_len=shape.obs_len,
+            action_len=shape.action_len,
         )
         m.validate_manifest(manifest)
 

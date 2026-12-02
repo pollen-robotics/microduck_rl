@@ -443,7 +443,9 @@ YAW_REMAP_TURN_IN_PLACE_MIN_FRAC = 0.2   # velocity recipe: 0.4 (in-place |wz| <
 ENABLE_JOINT_MASKED_TEACHER = False  # v8 only; OFF = Hub v7/v9 recipe
 TEACHER_MASK_TILT_DEG = 75.0
 # Flat 61D actor obs: ang_vel 0:3, gravity 3:6, joint_pos 6:20, joint_vel 20:34, last action 34:48.
-TEACHER_MASK_COLS = tuple(range(6, 48))
+from mjlab_microduck import layout as _layout  # noqa: E402
+
+TEACHER_MASK_COLS = tuple(range(*_layout.JOINT_BLOCKS))  # joint pos/vel/last action (6:51 with the mouth)
 ENABLE_WIDE_SPAWNS = False  # v8 only; OFF = Hub v7/v9 recipe
 WIDE_JOINT_RANDOM_PROB = 0.5    # share of the prone slice with random servo joints
 WIDE_JOINT_RANGE_FRAC = 0.9
@@ -993,7 +995,7 @@ MicroduckVelStandRlCfg = RslRlOnPolicyRunnerCfg(
         symmetry_cfg=None,
         bc_cfg={
             **default_bc_cfg(), "coef": EXPERT_BC_COEF, "gate_tilt_deg": EXPERT_BC_GATE_TILT_DEG,
-            **({"body_slice": (55, 61)} if ENABLE_BODY_CONTROL else {}),
+            **({"body_slice": _layout.OBS["body_pose"]} if ENABLE_BODY_CONTROL else {}),
             **({"unanchor_turn_in_place": True} if ENABLE_YAW_FIX else {}),
             **({"anchor_yaw_remap": ANCHOR_YAW_REMAP} if ENABLE_ANCHOR_YAW_REMAP else {}),
             **({"expert_mask_cols": TEACHER_MASK_COLS, "expert_mask_tilt_deg": TEACHER_MASK_TILT_DEG} if ENABLE_JOINT_MASKED_TEACHER else {}),

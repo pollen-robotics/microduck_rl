@@ -21,10 +21,16 @@ from typing import Any, Literal
 
 SCHEMA_VERSION = 2
 # `duck_ipc_proto`: the daemon refuses a policy whose manifest disagrees with these, and refuses
-# at load a network whose graph does. 61 = 48 proprioception + 13 command; 14 = the servos.
+# at load a network whose graph does. Two families (layout.py):
+#   65 -> 15 (2026-12): 51 proprioception (15 joints incl. the mouth) + 13 command + mouth command;
+#   61 -> 14 (legacy):  48 proprioception (14 joints, no mouth) + 13 command.
+# The daemon tells them apart by the network's shape and holds the mouth itself under a legacy one.
 MODEL_API = 1
-OBS_LEN = 61
-ACTION_LEN = 14
+OBS_LEN = 65
+ACTION_LEN = 15
+LEGACY_OBS_LEN = 61
+LEGACY_ACTION_LEN = 14
+SHAPES = ((OBS_LEN, ACTION_LEN), (LEGACY_OBS_LEN, LEGACY_ACTION_LEN))
 ROBOT: dict[str, Any] = {"model": "microduck", "hw_rev": 1, "servos": "xl330", "control_hz": 50}
 
 # The one `.onnx` a repo carries. The daemon takes the sole `.onnx` in a repo and refuses several.
@@ -105,6 +111,8 @@ def build_manifest(
     command_help: dict[str, Any] | None = None,
     training: dict[str, Any] | None = None,
     eval: dict[str, Any] | None = None,
+    obs_len: int = OBS_LEN,
+    action_len: int = ACTION_LEN,
 ) -> dict[str, Any]:
     """A single-policy manifest the daemon loads without surprises.
 
@@ -153,14 +161,19 @@ def build_manifest(
         "head": "unused (zeros)",
         "body": "unused (zeros)",
     }
+    if (obs_len, action_len) not in SHAPES:
+        raise ManifestError(f"{obs_len} -> {action_len} is not a microduck policy shape {SHAPES}")
+    if obs_len == OBS_LEN:
+        command["mouth"] = "mouth angle [rad from HOME, -0.087 closed .. 0.524 open], last observation column"
+
     if command_help:
         command.update(command_help)
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "model_api": MODEL_API,
-        "obs_len": OBS_LEN,
-        "action_len": ACTION_LEN,
+        "obs_len": obs_len,
+        "action_len": action_len,
         "robot": dict(ROBOT),
         "name": name,
         "kind": kind,
@@ -198,10 +211,13 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
                 raise ManifestError("every set entry needs a `file`")
             validate_manifest({k: v for k, v in entry.items() if k != "file"})
         return
-    if (obs := manifest.get("obs_len")) is not None and obs != OBS_LEN:
-        raise ManifestError(f"obs_len {obs}: this robot builds {OBS_LEN}")
-    if (act := manifest.get("action_len")) is not None and act != ACTION_LEN:
-        raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN}")
+    obs, act = manifest.get("obs_len"), manifest.get("action_len")
+    if obs is not None and obs not in (o for o, _ in SHAPES):
+        raise ManifestError(f"obs_len {obs}: this robot builds {OBS_LEN} (or legacy {LEGACY_OBS_LEN})")
+    if act is not None and act not in (a for _, a in SHAPES):
+        raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN} (or legacy {LEGACY_ACTION_LEN})")
+    if obs is not None and act is not None and (obs, act) not in SHAPES:
+        raise ManifestError(f"{obs} -> {act}: not a microduck policy shape {SHAPES}")
     if (api := manifest.get("model_api")) is not None and api > MODEL_API:
         raise ManifestError(f"model_api {api}: this repo targets {MODEL_API}")
     model = (manifest.get("robot") or {}).get("model")
@@ -266,17 +282,16 @@ def inspect_onnx(path: Path) -> OnnxShape:
 
 
 def check_onnx(path: Path) -> OnnxShape:
-    """Refuse a file the daemon would refuse at load: wrong widths, or one that is not 61 -> 14."""
+    """Refuse a file the daemon would refuse at load: a shape that is not 65 -> 15 (or legacy 61 -> 14)."""
     if not path.exists():
         raise ManifestError(f"{path}: no such file")
     shape = inspect_onnx(path)
-    if shape.obs_len != OBS_LEN:
+    if (shape.obs_len, shape.action_len) not in SHAPES:
         raise ManifestError(
-            f"{path.name}: observation width is {shape.obs_len}, the robot builds {OBS_LEN} "
-            "(a 51-D policy is the legacy 3-value-command family, which the daemon refuses)"
+            f"{path.name}: {shape.obs_len} -> {shape.action_len}, the robot builds {OBS_LEN} -> {ACTION_LEN} "
+            f"(or legacy {LEGACY_OBS_LEN} -> {LEGACY_ACTION_LEN}; a 51-D policy is the older 3-value-command "
+            "family, which the daemon refuses)"
         )
-    if shape.action_len != ACTION_LEN:
-        raise ManifestError(f"{path.name}: {shape.action_len} actions, the robot has {ACTION_LEN}")
     return shape
 
 
@@ -303,7 +318,8 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
         # Feed the action back into the last-action slots and jitter the rest, the way an
         # observation evolves on the robot; enough to leave the zero point.
         obs = rng.normal(0.0, 0.05, size=obs.shape).astype(np.float32)
-        obs[0, -ACTION_LEN - 13 : -13] = np.clip(out[0], -1, 1)
+        lo = 6 + 2 * shape.action_len  # last-action block: after gravity/ang-vel and joint pos/vel
+        obs[0, lo : lo + shape.action_len] = np.clip(out[0], -1, 1)
     spread = float(np.std(np.stack(outputs)))
     if spread == 0.0:
         raise ManifestError(f"{path.name}: the network's output never changes; is it a real policy?")
@@ -376,7 +392,8 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
         description,
         "",
         f"A **{kind}** policy for the [microduck](https://github.com/pollen-robotics/microduck) "
-        f"({OBS_LEN}-D observation, {ACTION_LEN} actions, {ROBOT['control_hz']} Hz). {timing}",
+        f"({manifest.get('obs_len', OBS_LEN)}-D observation, {manifest.get('action_len', ACTION_LEN)} actions, "
+        f"{ROBOT['control_hz']} Hz). {timing}",
         "",
         "## Run it on a robot",
         "",

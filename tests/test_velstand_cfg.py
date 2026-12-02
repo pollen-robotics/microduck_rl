@@ -9,8 +9,10 @@ import pytest
 import torch
 
 import mjlab_microduck.tasks  # noqa: F401  (registers tasks)
+from mjlab_microduck import layout
 from mjlab_microduck.robot.microduck_constants import (
     SERVO_GEOM_SUFFIX,
+    SERVO_MESH_NAMES,
     get_allcollisions_backlash_spec,
     get_allcollisions_spec,
     get_standup_spec,
@@ -34,12 +36,12 @@ def _geom_names(model):
 def test_allcollisions_servo_geoms_are_named(spec_fn):
     model = spec_fn().compile()
     servo = [n for n in _geom_names(model) if n and n.endswith(SERVO_GEOM_SUFFIX)]
-    # 14 servos; one body carries a 15th xl330 housing mesh in the export.
-    assert len(servo) >= 14
+    # 15 servos (mouth included since 2026-12).
+    assert len(servo) >= 15
     for n in servo:
         g = model.geom(n)
         assert g.contype[0] or g.conaffinity[0], f"{n} is not a collision geom"
-        assert mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_MESH, int(g.dataid[0])) == "xl330"
+        assert mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_MESH, int(g.dataid[0])) in SERVO_MESH_NAMES
 
 
 def test_allcollisions_matches_groundcontact_kinematics():
@@ -53,10 +55,10 @@ def test_allcollisions_matches_groundcontact_kinematics():
     assert a.ngeom > g.ngeom  # it really is the fuller collision set
 
 
-def test_backlash_twin_has_14_backlash_joints():
+def test_backlash_twin_has_15_backlash_joints():
     m = get_allcollisions_backlash_spec().compile()
     names = [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, i) for i in range(m.njnt)]
-    assert sum(n.startswith("passive_") and n.endswith("_backlash") for n in names) == 14
+    assert sum(n.startswith("passive_") and n.endswith("_backlash") for n in names) == layout.N_JOINTS
 
 
 # ── Cfg ──────────────────────────────────────────────────────────────────────
@@ -175,7 +177,8 @@ class _Asset:
 
     def find_joints(self, pattern):
         n = self.data.joint_vel.shape[1]
-        return list(range(n)), [f"j{i}" for i in range(n)]
+        assert n == layout.N_JOINTS
+        return list(range(n)), list(layout.JOINT_NAMES)
 
 
 class _Env:
@@ -188,8 +191,8 @@ class _Env:
 
 
 def test_servo_stall_penalty_counts_only_pinned_servos():
-    torque = torch.zeros(2, 14)
-    vel = torch.zeros(2, 14)
+    torque = torch.zeros(2, 15)
+    vel = torch.zeros(2, 15)
     torque[0, :3] = 0.9          # env 0: three servos at high torque, not moving → stalled
     torque[1, :3] = 0.9
     vel[1, :3] = 3.0             # env 1: same torque but moving → not stalled
@@ -199,10 +202,10 @@ def test_servo_stall_penalty_counts_only_pinned_servos():
 
 
 def test_servo_acc_spike_penalty_bills_only_above_threshold_and_not_at_reset():
-    vel0 = torch.zeros(2, 14)
-    env = _Env(torch.zeros(2, 14), vel0)
+    vel0 = torch.zeros(2, 15)
+    env = _Env(torch.zeros(2, 15), vel0)
     microduck_mdp.servo_acc_spike_penalty(env, acc_thresh=300.0)  # prime prev
-    vel1 = torch.zeros(2, 14)
+    vel1 = torch.zeros(2, 15)
     vel1[0, 0] = 10.0            # 10 rad/s in 0.02 s → 500 rad/s² → 200 above threshold
     vel1[1, 0] = 10.0
     env.scene["robot"].data.joint_vel = vel1
@@ -338,8 +341,9 @@ def test_runner_cfg_uses_expert_bc():
     if vs.ENABLE_EXPERT_BC:
         assert alg.bc_cfg["coef"] > 0
         assert alg.bc_cfg["gate_tilt_deg"] <= vs.REWARD_GATE_TILT_DEG
-        assert tuple(alg.bc_cfg["gravity_slice"]) == (3, 6)
-        assert tuple(alg.bc_cfg["twist_slice"]) == (48, 51)
+        assert tuple(alg.bc_cfg["gravity_slice"]) == layout.OBS["gravity"] == (3, 6)
+        assert tuple(alg.bc_cfg["twist_slice"]) == layout.OBS["twist"] == (51, 54)
+        assert alg.bc_cfg["exclude_mouth"] is True
         assert alg.bc_cfg["wandb_run_path"].endswith("69u48n8l")  # alpha_stand.onnx's run
 
 
@@ -382,16 +386,16 @@ def test_reference_recipe_constants():
 
 
 def test_randomize_servo_joints_uniform_respects_limits(monkeypatch):
-    lo = torch.tensor([-1.0] * 14); hi = torch.tensor([1.0] * 14); hi[7] = 3.0; lo[7] = -3.0
+    lo = torch.tensor([-1.0] * 15); hi = torch.tensor([1.0] * 15); hi[7] = 3.0; lo[7] = -3.0
     written = {}
 
     class _D:
         joint_pos_limits = torch.stack([lo, hi], dim=-1).unsqueeze(0).repeat(4, 1, 1)
-        joint_pos = torch.zeros(4, 14)
+        joint_pos = torch.zeros(4, 15)
 
     class _A:
         data = _D()
-        def find_joints(self, pattern): return list(range(14)), [f"j{i}" for i in range(14)]
+        def find_joints(self, pattern): return list(range(15)), list(layout.JOINT_NAMES)
         def write_joint_position_to_sim(self, pos, joint_ids=None, env_ids=None): assert joint_ids is None and env_ids is not None; written["pos"] = pos.clone()
         def write_joint_velocity_to_sim(self, vel, joint_ids=None, env_ids=None): assert env_ids is not None; written["vel"] = vel.clone()
 
@@ -401,7 +405,7 @@ def test_randomize_servo_joints_uniform_respects_limits(monkeypatch):
     torch.manual_seed(0)
     microduck_mdp.randomize_servo_joints_uniform(_E(), torch.arange(4), range_frac=0.8)
     pos = written["pos"]
-    assert pos.shape == (4, 14) and (written["vel"] == 0).all()
+    assert pos.shape == (4, 15) and (written["vel"] == 0).all()
     assert (pos[:, :7].abs() <= 0.8 + 1e-6).all() and (pos[:, 7].abs() <= 2.4 + 1e-6).all()
     assert pos.std() > 0.3  # actually randomized, not HOME
 
@@ -451,7 +455,7 @@ def test_body_control_wired():
     assert cfg.rewards["upright"].func.__name__ == "upright_body_cmd_relative" and cfg.rewards["upright"].weight == 2.0
     assert cfg.rewards["pose"].func.__name__ == "variable_posture_body_relaxed"
     bc = vs.MicroduckVelStandRlCfg.algorithm.bc_cfg
-    assert tuple(bc["body_slice"]) == (55, 61) and tuple(bc["body_no_teacher_axes"]) == (2,)
+    assert tuple(bc["body_slice"]) == layout.OBS["body_pose"] == (58, 64) and tuple(bc["body_no_teacher_axes"]) == (2,)
 
 
 def test_turn_in_place_mask():
@@ -529,18 +533,20 @@ def test_sit_slice_is_exclusive(monkeypatch):
 
 def test_expert_input_masks_only_selected_rows():
     from mjlab_microduck.tasks.distill import expert_input
-    obs = torch.ones(3, 61)
-    out = expert_input(obs, (48, 51), mask_cols=vs.TEACHER_MASK_COLS, mask_rows=torch.tensor([True, False, True]))
-    assert (out[:, 48:51] == 0).all()                       # twist always zeroed for the stand expert
+    obs = torch.ones(3, layout.OBS_LEN)
+    tw = layout.OBS["twist"]
+    out = expert_input(obs, tw, mask_cols=vs.TEACHER_MASK_COLS, mask_rows=torch.tensor([True, False, True]))
+    assert (out[:, tw[0]:tw[1]] == 0).all()                 # twist always zeroed for the stand expert
     assert (out[0, list(vs.TEACHER_MASK_COLS)] == 0).all() and (out[1, list(vs.TEACHER_MASK_COLS)] == 1).all()
-    others = [c for c in range(61) if c not in vs.TEACHER_MASK_COLS and not 48 <= c < 51]
+    others = [c for c in range(layout.OBS_LEN) if c not in vs.TEACHER_MASK_COLS and not tw[0] <= c < tw[1]]
     assert (out[:, others] == 1).all()                      # ang_vel, gravity, head/body cmds kept
     assert (obs == 1).all()                                 # input untouched
 
 
 def test_teacher_mask_cols_are_the_joint_blocks():
-    """ang_vel 0:3, gravity 3:6, joint_pos 6:20, joint_vel 20:34, last action 34:48 — mask = all joint state."""
-    assert vs.TEACHER_MASK_COLS == tuple(range(6, 48))
+    """ang_vel 0:3, gravity 3:6, joint_pos 6:21, joint_vel 21:36, last action 36:51 (15 joints incl. the
+    mouth) — mask = all joint state."""
+    assert vs.TEACHER_MASK_COLS == tuple(range(6, 51)) == tuple(range(*layout.JOINT_BLOCKS))
     cfg = vs.make_microduck_velstand_env_cfg()
     assert list(cfg.observations["actor"].terms)[:5] == ["base_ang_vel", "projected_gravity", "joint_pos", "joint_vel", "actions"]
 

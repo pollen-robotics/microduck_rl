@@ -115,8 +115,9 @@ LANDING_GATE_HI = math.radians(330.0)
 RISE_GATE_LO    = math.radians(180.0)
 RISE_GATE_HI    = math.radians(260.0)
 
-_LEG_JOINTS  = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
-_NECK_JOINTS = [5, 6, 7, 8]
+from mjlab_microduck import layout as _layout
+_LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS = list(_layout.NECK)
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
@@ -176,7 +177,7 @@ def make_microduck_roulade_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     # _update_roulade_accum reads it for the over-the-head latch.
     head_ground_cfg = ContactSensorCfg(
         name="head_ground_contact",
-        primary=ContactMatch(mode="body", pattern="jaw_soft", entity="robot"),
+        primary=ContactMatch(mode="body", pattern=r"^(bottom_head_shell|jaw)$", entity="robot"),  # head (2026-09: jaw_soft, jaw merged in)
         secondary=ContactMatch(mode="body", pattern="terrain"),
         fields=("found",),
         reduce="none",
@@ -487,6 +488,9 @@ def make_microduck_roulade_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         cfg.observations[group].terms["body_command"] = ObservationTermCfg(
             func=microduck_mdp.zero_command_padding, params={"dim": 6},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # ── Command: tiny noise around zero (kept for obs-shape parity) ──────────
     command = cfg.commands["twist"]

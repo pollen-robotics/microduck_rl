@@ -104,7 +104,7 @@ class HandSim:
         self.eq_head = mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_EQUALITY, "pickup_hand_weld_head")
         self.mocap = int(mj.body_mocapid[mujoco.mj_name2id(mj, mujoco.mjtObj.mjOBJ_BODY, "pickup_hand")])
         assert self.eq >= 0 and self.eq_head >= 0 and self.mocap >= 0
-        self.head = int(env.scene["robot"].find_bodies("jaw_soft")[0][0])
+        self.head = int(env.scene["robot"].find_bodies("bottom_head_shell")[0][0])
 
     def head_pose(self, robot):
         return robot.data.body_link_pos_w[:, self.head], robot.data.body_link_quat_w[:, self.head]

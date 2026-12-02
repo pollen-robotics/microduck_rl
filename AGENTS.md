@@ -125,17 +125,37 @@ previous model before anything else touches them.
 
 ## Invariants — do not break these
 
-- **Obs layout is 61D (actor) and shared across the whole policy family** so
-  policies are hot-swappable in the runtime: 48 base proprioception +
-  13D command block `[twist(3), head_pose(4), body_pose(6)]`, in that order.
+- **Obs layout is 65D (actor) and shared across the whole policy family** so
+  policies are hot-swappable in the runtime: 51 base proprioception (15 joints)
+  + 13D command block `[twist(3), head_pose(4), body_pose(6)]` + the mouth
+  command (1, LAST), in that order → 15 actions. Every index lives in
+  `src/mjlab_microduck/layout.py`; import it, never write a raw obs/joint index.
   An env that doesn't use a command slot ZERO-PADS it (keep the obs term,
-  sample tiny ranges) — never delete a slot.
-- **Joint layout** (14 servos, ctrl idx = joint idx on walk/groundcontact
-  models): 0–4 left leg (hip_yaw, hip_roll, hip_pitch, knee, ankle), 5–8
-  neck/head (neck_pitch, head_pitch, head_yaw, head_roll), 9–13 right leg.
-  On roller/backlash models, passive joints INTERLEAVE — never hardcode joint
-  indices in mdp functions; use the `_servo_joint_ids` / `_servo_joint_pos`
-  helpers in mdp.py (identity on plain models, correct everywhere else).
+  sample tiny ranges) — never delete a slot. Every env calls
+  `microduck_mdp.add_mouth_command(cfg)` right after its body_command term
+  (tests/test_mouth_layout.py checks all registered tasks).
+- **The mouth is a policy joint (since 2026-12).** The runtime writes the mouth
+  target into the mouth command slot (talking, emotions); the policy moves the
+  mouth (`mouth_tracking` reward, fast resampling) while keeping its balance.
+  Legacy policies (61D → 14, before 2026-12) still exist on robots: the daemon
+  tells the two families apart by the network's shape and holds the mouth
+  itself under a legacy one; `infer_policy.py` does the same.
+- **Legacy checkpoints load into 65D envs automatically** (mdp.py Patch 6,
+  `legacy_ckpt.py`): actor/critic inputs are mapped per obs term, the mouth
+  columns get zero weights + a neutral normalizer, the mouth action a zero
+  output row, Adam moments alike — function-preserving, checked numerically on
+  load. Legacy BC teachers (distill.py) are extended the same way and the BC
+  loss skips the mouth action (`exclude_mouth`). So resumes / warm starts from
+  pre-mouth runs keep working unchanged.
+- **Joint layout** (15 servos = actuator order = action order, `layout.py`):
+  0–4 left leg (hip_yaw, hip_roll, hip_pitch, knee, ankle), 5–8 neck/head
+  (neck_pitch, head_pitch, head_yaw, head_roll), 9 mouth, 10–14 right leg.
+  `_servo_joint_ids` refuses a model whose servo joints differ from
+  `layout.JOINT_NAMES`. On roller/backlash models, passive joints INTERLEAVE —
+  never hardcode joint indices in mdp functions; use the `_servo_joint_ids` /
+  `_servo_joint_pos` helpers in mdp.py (identity on plain models, correct
+  everywhere else), and regexes meaning "the legs" must exclude `mouth$` as
+  well as neck/head.
 - **Unactuated joints are all named `passive_*`** (wheels, backlash hinges).
   Every actuator/obs/reward selector uses `^(?!passive_).*` — keep the prefix
   convention when adding joints, and new `passive_` regexes must not

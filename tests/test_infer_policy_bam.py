@@ -68,7 +68,7 @@ def test_actuators_converted_like_warp(bam_sim):
     ip, bam_model, model, data, ctrl, names = bam_sim
     m = ctrl.model  # per-joint parameter arrays, in actuator order
     kt, R = np.asarray(m.kt.value), np.asarray(m.R.value)
-    assert len(names) == 14 and model.nu == 14
+    assert len(names) == 15 and model.nu == 15  # mouth included since 2026-12
     assert not any(n.startswith("passive_") for n in names)
     # Torque motors: ctrl is the BAM torque, no MuJoCo PD left over.
     assert (model.actuator_gaintype == mujoco.mjtGain.mjGAIN_FIXED).all()
@@ -129,9 +129,10 @@ def test_bam_step_loop_runs_with_live_friction(bam_sim):
     data.qpos[qa + 2] = 0.125
     data.qpos[qa + 3 : qa + 7] = [1, 0, 0, 0]
     jq = model.jnt_qposadr[model.actuator_trnid[:, 0]]
-    data.qpos[jq] = ip.DEFAULT_POSE
+    home = np.array([ip.DEFAULT_POSE_BY_NAME[n] for n in names])
+    data.qpos[jq] = home
     ctrl.reset(data.qpos)
-    ctrl.q_target[:] = ip.DEFAULT_POSE
+    ctrl.q_target[:] = home
     mujoco.mj_forward(model, data)
     dofs = model.jnt_dofadr[model.actuator_trnid[:, 0]]
     for _ in range(100):
@@ -177,7 +178,7 @@ def test_plastic_gears_flag_uses_xl330_everywhere(ip):
         str(REPO / ip.MICRODUCK_XML), bam_model, 0.005, 0.1, ip.BAM_VIN_MIN,
         per_joint_motors=(),
     )
-    assert len(names) == 14
+    assert len(names) == 15
     # Every per-joint parameter equals the plastic-gear xl330 value.
     for key, p in ctrl.model.get_parameters().items():
         ref = bam_model.get_parameters()[key].value

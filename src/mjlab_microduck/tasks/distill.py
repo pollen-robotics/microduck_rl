@@ -39,8 +39,15 @@ between belongs to PPO alone, as does everything the reward shapes on top
 gentler: lr 3e-4 and a minimum mini-batch so a first pass on a handful of
 frames cannot take 20 full steps.
 
-Obs-contract dependencies (61D actor obs, see AGENTS.md): projected gravity at
-[3:6], twist command at [48:51]. Both are cfg parameters, defaulted here.
+Obs-contract dependencies (actor obs, layout.py): projected gravity at
+layout.OBS["gravity"], twist command at layout.OBS["twist"] (65-D since the
+2026-12 mouth: [51:54]). Both are cfg parameters, defaulted here.
+
+Mouth (2026-12): the teachers are legacy 61 -> 14 policies. They are extended
+to the student's 65 -> 15 layout when loaded (legacy_ckpt.py: function-
+preserving, mouth inputs ignored, mouth output 0), and the BC loss leaves the
+mouth action out (bc_cfg "exclude_mouth"): the mouth follows its own command
+under PPO, the teachers only shape the 14 other joints.
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ import torch
 from rsl_rl.algorithms import PPO
 from tensordict import TensorDict
 
+from mjlab_microduck import layout, legacy_ckpt
 from mjlab_microduck.tasks.symmetry import PpoWithSymmetryCfg
 
 EXPERT_CACHE_DIR = Path("logs/rsl_rl/expert_cache")
@@ -73,8 +81,9 @@ def default_bc_cfg() -> dict:
         "mini_batches": 4,
         "min_mini_batch": 512,     # never take a full 20-step pass on a handful of frames
         "min_samples": 64,         # skip the fallen term when fewer fallen frames were collected
-        "gravity_slice": (3, 6),   # projected gravity in the actor obs
-        "twist_slice": (48, 51),   # twist command slot → zeroed for the stand expert
+        "gravity_slice": layout.OBS["gravity"],  # projected gravity in the actor obs
+        "twist_slice": layout.OBS["twist"],      # twist command slot → zeroed for the stand expert
+        "exclude_mouth": True,     # BC loss on the 14 non-mouth actions only (layout.NON_MOUTH)
         # Walk anchor (run-3 lesson): the warm-start walk teaches frames with tilt < anchor_tilt_deg.
         "anchor_wandb_run_path": "pollen-robotics/mjlab_microduck/441tzs6d",
         "anchor_checkpoint_name": "model_3750.pt",
@@ -221,6 +230,13 @@ def _with_flat(td: TensorDict, groups: list[str], flat: torch.Tensor) -> TensorD
 
 def load_expert_from(actor: torch.nn.Module, state_dict: dict) -> torch.nn.Module:
     expert = copy.deepcopy(actor)
+    if legacy_ckpt.is_legacy_actor(state_dict) and actor.state_dict()["mlp.0.weight"].shape[1] == layout.OBS_LEN:
+        old = state_dict
+        state_dict = legacy_ckpt.extend_actor(old)
+        _, in_idx, _, out_idx = legacy_ckpt.actor_maps()
+        err = legacy_ckpt.verify_extension(old, state_dict, in_idx, out_idx)
+        assert err < 1e-4, f"legacy teacher extension changed the network (max diff {err})"
+        print(f"[distill] legacy 61->14 teacher extended to {layout.OBS_LEN}->{layout.ACTION_LEN} (function-preserving, max diff {err:.1e})")
     expert.load_state_dict(state_dict, strict=True)
     expert.eval()
     for p in expert.parameters():
@@ -338,7 +354,10 @@ class PpoWithExpertBc(PPO):
             for s in range(0, n, mb):
                 sel = perm[s:s + mb]
                 pred = self.actor(obs_td[sel])
-                loss = (weight[sel] * (pred - target[sel]).pow(2).mean(dim=1)).mean()
+                err = pred - target[sel]
+                if cfg.get("exclude_mouth", True) and err.shape[1] == layout.N_JOINTS:
+                    err = err[:, list(layout.NON_MOUTH)]
+                loss = (weight[sel] * err.pow(2).mean(dim=1)).mean()
                 self.bc_optimizer.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.max_grad_norm)

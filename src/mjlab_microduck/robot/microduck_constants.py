@@ -137,6 +137,10 @@ HOME_FRAME = EntityCfg.InitialStateCfg(
         r".*head_pitch.*": 0.3491,
         r".*head_yaw.*": 0.0,
         r".*head_roll.*": 0.0,
+        # Mouth (a policy joint since 2026-12): HOME = 0, the daemon's default
+        # (duck-control DEFAULT_POSITION). Anchored: passive_mouth_backlash must
+        # not match (BACKLASH_HOME_FRAME pins backlash joints first anyway).
+        r"^mouth$": 0.0,
     },
     joint_vel={".*": 0.0},
 )
