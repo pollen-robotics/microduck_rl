@@ -47,6 +47,7 @@ ENABLE_BASE_ORIENTATION_RANDOMIZATION = False  # Randomize initial tilt to force
 # samples small ranges + tiny reward weight so input neurons stay alive but
 # tracking isn't the priority (standup env raises the weight).
 HEAD_POSE_CMD_RESAMPLE_S = (2.0, 5.0)
+HEAD_YAW_CMD_MAX = 2.96  # rad (170°): final head_yaw command cap = the joint's full range (±2.967)
 BODY_POSE_CMD_RESAMPLE_S = (2.0, 5.0)
 
 # Observation configuration
@@ -289,6 +290,12 @@ def make_microduck_velocity_env_cfg(
     )
     cfg.rewards["pose"].params["walking_threshold"] = 0.01
     cfg.rewards["pose"].weight = 1.0
+    # head_yaw turns ±170° and is commanded over that whole range (HEAD_YAW_CMD_MAX): keep it
+    # out of the soft joint-limit penalty, which starts at 0.9 × range (153°). Every other
+    # servo keeps it; passive_* (wheels, backlash hinges) were never meant to be in it.
+    cfg.rewards["dof_pos_limits"].params["asset_cfg"] = SceneEntityCfg(
+        "robot", joint_names=(r"^(?!passive_|head_yaw$).*",)
+    )
 
     # Body-specific reward configurations
     cfg.rewards["upright"].params["asset_cfg"].body_names = ("trunk_base",)
@@ -662,7 +669,7 @@ def make_microduck_velocity_env_cfg(
     # Per-joint final caps reflect each joint's mechanically reachable delta
     # from HOME (XML limits minus HOME offset, with ~10% safety margin):
     #   neck_pitch / head_pitch: ±1.10 rad (limit ±π/2 with HOME=±20°)
-    #   head_yaw                : ±1.40 rad (limit ±π/2 with HOME=0)
+    #   head_yaw                : ±2.96 rad = ±170°, the full joint range (was ±1.40 on a wrong ±π/2 assumption)
     #   head_roll               : ±0.31 rad (limit ±20°)
     # Initial ranges are small non-zero so input neurons stay alive from step 0.
     cfg.commands["head_pose"] = microduck_mdp.UniformPoseCommandCfg(
@@ -817,7 +824,13 @@ def make_microduck_velocity_env_cfg(
     # Head pose command range curriculum — per-joint, scaled to each joint's
     # reachable delta from HOME (with ~10% margin from XML limits). Same 5-stage
     # shape as before (5% → 15% → 35% → 65% → 100% of each joint's final cap).
-    # neck/head pitch final ±1.10 rad, head_yaw ±1.40, head_roll ±0.31.
+    # neck/head pitch final ±1.10 rad, head_yaw ±2.96 (170°), head_roll ±0.31.
+    # head_yaw: the joint turns ±170° (±2.97 rad) in every model; the cap was ±1.40
+    # (80°) on the false belief that it stopped at ±π/2, and past ~90° the robot
+    # walked BACKWARD (VS-1 on the robot, 2026-12): out-of-distribution commands.
+    # Earlier stages keep their values; only the final cap moves. head_yaw is also left
+    # out of dof_pos_limits (below): its soft limit (0.9 × range = 153°) would tax the
+    # very commands this range asks for.
     cfg.curriculum["head_pose_range"] = CurriculumTermCfg(
         func=microduck_mdp.pose_command_range_curriculum,
         params={
@@ -828,7 +841,7 @@ def make_microduck_velocity_env_cfg(
                 {"step": 500 * 24,  "ranges": ((-0.17, 0.17),  (-0.17, 0.17),  (-0.21, 0.21),  (-0.047, 0.047))},
                 {"step": 1000 * 24, "ranges": ((-0.39, 0.39),  (-0.39, 0.39),  (-0.49, 0.49),  (-0.11, 0.11))},
                 {"step": 1500 * 24, "ranges": ((-0.72, 0.72),  (-0.72, 0.72),  (-0.91, 0.91),  (-0.20, 0.20))},
-                {"step": 2000 * 24, "ranges": ((-1.10, 1.10),  (-1.10, 1.10),  (-1.40, 1.40),  (-0.31, 0.31))},
+                {"step": 2000 * 24, "ranges": ((-1.10, 1.10),  (-1.10, 1.10),  (-HEAD_YAW_CMD_MAX, HEAD_YAW_CMD_MAX),  (-0.31, 0.31))},
             ],
         },
     )

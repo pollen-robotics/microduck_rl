@@ -5686,6 +5686,8 @@ def mouth_tracking(
     env: ManagerBasedRlEnv,
     command_name: str = "mouth",
     std: float = 0.15,
+    fine_std: float | None = None,
+    fine_weight: float = 0.5,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
 ) -> torch.Tensor:
     """Gaussian reward for the mouth matching its commanded angle (delta from HOME).
@@ -5693,6 +5695,9 @@ def mouth_tracking(
     Measured like head_pose_tracking: on backlash models the output side
     (mouth + passive_mouth_backlash), which is what the encoder obs reports.
     std 0.15 rad: the travel is 0.61 rad, so far commands still give gradient.
+    `fine_std` blends in a narrow Gaussian, as head_pose_tracking does: with the
+    wide one alone a 5 deg error still pays 70 %, and VS-1 (2026-12) flapped its
+    jaw +-6 deg with the gait under a constant command, on the robot too.
     """
     asset: Entity = env.scene[asset_cfg.name]
     cmd = env.command_manager.get_command(command_name)[:, 0]
@@ -5702,10 +5707,17 @@ def mouth_tracking(
     j, bl = env._mouth_ids
     measured = asset.data.joint_pos[:, j] + (asset.data.joint_pos[:, bl] if bl is not None else 0.0)
     err = measured - asset.data.default_joint_pos[:, j] - cmd
-    return torch.exp(-(err / std) ** 2)
+    r = torch.exp(-(err / std) ** 2)
+    if fine_std is not None:
+        r = (1.0 - fine_weight) * r + fine_weight * torch.exp(-(err / fine_std) ** 2)
+    return r
 
 
-def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15) -> None:
+MOUTH_FINE_STD = 0.035  # rad (2 deg): prices the gait-coupled jaw flapping (VS-1, 2026-12)
+
+
+def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15,
+                      fine_std: float | None = MOUTH_FINE_STD) -> None:
     """Mouth command + its obs slot (appended LAST to actor and critic) + tracking reward.
 
     Call right after the env's body_command obs term: the obs layout is
@@ -5731,7 +5743,8 @@ def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15) -> Non
                 func=generated_commands, params={"command_name": "mouth"},
             )
     cfg.rewards["mouth_tracking"] = RewardTermCfg(
-        func=mouth_tracking, weight=reward_weight, params={"command_name": "mouth", "std": std},
+        func=mouth_tracking, weight=reward_weight,
+        params={"command_name": "mouth", "std": std, "fine_std": fine_std},
     )
 
 

@@ -147,3 +147,22 @@ def test_mouth_idle_bucket_is_closed():
     assert m.idle_value == pytest.approx((layout.MOUTH_CLOSED - layout.MOUTH_HOME,))
     # head / body keep the all-zero idle
     assert getattr(cfg.commands["head_pose"], "idle_value", None) is None
+
+
+def test_head_yaw_is_commanded_over_its_full_range_and_left_out_of_the_limit_penalty():
+    import re
+    cfg = load_env_cfg("Mjlab-VelStand-Flat-MicroDuck")
+    final = cfg.curriculum["head_pose_range"].params["range_stages"][-1]["ranges"]
+    assert final[2] == pytest.approx((-2.96, 2.96))                    # head_yaw, ±170°
+    pat = cfg.rewards["dof_pos_limits"].params["asset_cfg"].joint_names[0]
+    assert not re.match(pat, "head_yaw") and not re.match(pat, "passive_head_yaw_backlash")
+    assert all(re.match(pat, n) for n in layout.JOINT_NAMES if n != "head_yaw")
+    m = mujoco.MjModel.from_xml_path(str(mc.MICRODUCK_ALLCOLLISIONS_XML))
+    j = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, "head_yaw")
+    assert m.jnt_range[j][1] >= 2.96                                  # the joint really reaches it
+
+
+def test_mouth_tracking_has_a_fine_component():
+    cfg = load_env_cfg("Mjlab-VelStand-Flat-MicroDuck")
+    p = cfg.rewards["mouth_tracking"].params
+    assert p["std"] == 0.15 and p["fine_std"] == pytest.approx(0.035)
