@@ -387,7 +387,10 @@ def test_reference_recipe_constants():
     p = vs.make_microduck_velstand_env_cfg().events["random_prone_init"].params
     # post-fall-like spawns were OFF in the reference recipe; the 2026-10 stand-up coverage turns them
     # back on together with the head-masked teacher (runs 5/6 failed on the teacher label, not the spawns)
-    assert p.get("joint_random_prob", 0.0) == (vs.WIDE_JOINT_RANDOM_PROB if vs.ENABLE_WIDE_SPAWNS else 0.0)
+    # 2026-12 (VS-4): random-joint spawns alone (ENABLE_RANDOM_JOINT_SPAWNS), no teacher change
+    want = (vs.WIDE_JOINT_RANDOM_PROB if vs.ENABLE_WIDE_SPAWNS
+            else vs.RANDOM_JOINT_SPAWN_PROB if vs.ENABLE_RANDOM_JOINT_SPAWNS else 0.0)
+    assert p.get("joint_random_prob", 0.0) == want
 
 
 def test_randomize_servo_joints_uniform_respects_limits(monkeypatch):
@@ -607,3 +610,18 @@ def test_bc_leaves_head_yaw_beyond_the_teachers_to_ppo():
     src = inspect.getsource(distill.PpoWithExpertBc._bc_update)
     assert 'layout.OBS["head_pose"][0] + 2' in src and "~beyond" in src
     assert layout.JOINT_NAMES.index("head_yaw") == layout.NECK[2]  # head_pose order = neck joints order
+
+
+
+def test_random_joint_spawns_wired():
+    cfg = vs.make_microduck_velstand_env_cfg()
+    p = cfg.events["random_prone_init"].params
+    if vs.ENABLE_RANDOM_JOINT_SPAWNS and not vs.ENABLE_WIDE_SPAWNS:
+        assert p["joint_random_prob"] == vs.RANDOM_JOINT_SPAWN_PROB > 0
+        assert p["joint_range_frac"] == vs.RANDOM_JOINT_SPAWN_RANGE_FRAC
+        assert "so3_prob" not in p and "sit_prob" not in p   # only the random-joint piece
+
+
+def test_sit_joint_overrides_name_the_legs():
+    names = {layout.JOINT_NAMES[i] for i in vs.SIT_JOINT_OVERRIDES}
+    assert names == {f"{s}_{j}" for s in ("left", "right") for j in ("hip_roll", "hip_pitch", "knee", "ankle")}

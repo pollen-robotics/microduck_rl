@@ -466,10 +466,21 @@ WIDE_JOINT_RANDOM_PROB = 0.5    # share of the prone slice with random servo joi
 WIDE_JOINT_RANGE_FRAC = 0.9
 WIDE_SO3_PROB = 0.25            # share of the prone slice at a uniformly random orientation (always random joints)
 WIDE_SIT_PROB = 0.05            # exclusive sitting slice (of all resets)
-SIT_JOINT_OVERRIDES = {         # sitstand's stable SIT keyframe (servo indices)
-    1: 0.0, 2: -0.4079, 3: 1.35, 4: 0.0,
-    10: 0.0, 11: 0.4079, 12: -1.35, 13: 0.0,
+_J = _layout.JOINT_NAMES.index
+SIT_JOINT_OVERRIDES = {         # sitstand's stable SIT keyframe (servo indices, by name: the mouth shifted the right leg)
+    _J("left_hip_roll"): 0.0, _J("left_hip_pitch"): -0.4079, _J("left_knee"): 1.35, _J("left_ankle"): 0.0,
+    _J("right_hip_roll"): 0.0, _J("right_hip_pitch"): 0.4079, _J("right_knee"): -1.35, _J("right_ankle"): 0.0,
 }
+
+# Random-joint fallen spawns (2026-12, run VS-4). Training only spawned fallen robots
+# with HOME joints; the get-up from random joint positions (what a real fall leaves)
+# was generalization, and every fine-tune on the new model lost 8-12 points of it
+# (velstand_bench: 78-85 % vs the baseline's 91-93 %), whatever the teacher (VS-3).
+# Half of the prone slice now starts with every servo joint uniform over 90 % of its
+# range. Only this piece of ENABLE_WIDE_SPAWNS (no random orientation, no sitting slice).
+ENABLE_RANDOM_JOINT_SPAWNS = True
+RANDOM_JOINT_SPAWN_PROB = 0.5
+RANDOM_JOINT_SPAWN_RANGE_FRAC = 0.9
 
 # Run-1 fix (1): smoothness taxes scaled down while fallen so get-up attempts
 # are affordable; full weight while upright (the walk's smoothness is untouched).
@@ -866,6 +877,10 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
                     "sitting_z_max": 0.09,
                 },
             } if ENABLE_WIDE_SPAWNS else {}),
+            **({
+                "joint_random_prob": RANDOM_JOINT_SPAWN_PROB,
+                "joint_range_frac": RANDOM_JOINT_SPAWN_RANGE_FRAC,
+            } if ENABLE_RANDOM_JOINT_SPAWNS and not ENABLE_WIDE_SPAWNS else {}),
         },
     )
 
