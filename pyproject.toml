@@ -14,7 +14,7 @@ license-files = ["LICENSE", "LICENSE-MODELS.md"]
 # HF jobs pick 3.13.14 (2026-07-21).
 requires-python = ">=3.12, <3.13"
 dependencies = [
-    "mjlab==1.6.0",
+    "mjlab==1.6.1",
     "warp-lang==1.14.0",
     # BAM distribution name is `better-actuator-models`; the import stays `bam`.
     "better-actuator-models",
@@ -84,7 +84,8 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-# mjlab now comes from PyPI (==1.6.0, pinned in [project.dependencies]); no git source.
+# mjlab comes from the local 1.6.1 source checkout (editable, so mjlab edits apply live).
+mjlab = { path = "../../mjlab-1.6.1/mjlab-1.6.1", editable = true }
 # Official BAM actuator model. Switch to `main` (or a tag) once the
 # mjlab-facing API lands there.
 better-actuator-models = { git = "https://github.com/Rhoban/bam.git", branch = "mjlab_frictionloss" }
@@ -101,7 +102,15 @@ better-actuator-models = { git = "https://github.com/Rhoban/bam.git", branch = "
 # CUDA via its nvidia-*-cu12 deps — that resolution is unchanged.
 torch = [
   { index = "pytorch-cu129", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
+  # Windows: PyPI torch is CPU-only; cu128 is the CUDA 12 build with win_amd64
+  # wheels (from origin/fix/windows-cuda-torch).
+  { index = "pytorch-cu128", marker = "sys_platform == 'win32'" },
 ]
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cu129"

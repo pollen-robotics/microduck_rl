@@ -10,10 +10,13 @@ import pickle
 import queue
 import select
 import sys
-import termios
 import threading
 import time
-import tty
+try:  # Unix-only (terminal keyboard input); None on Windows so the module stays importable
+    import termios
+    import tty
+except ImportError:
+    termios = tty = None
 import numpy as np
 import mujoco
 import mujoco.viewer
@@ -140,6 +143,19 @@ DEFAULT_POSE = np.array([
     -0.4530,  # right_ankle
 ], dtype=np.float32)
 
+# Sitting keyframe the stand-up policy is trained to rise from
+# (microduck_standup_env_cfg.SITTING_JOINT_OVERRIDES, trunk z ≈ 0.07).
+SITTING_POSE = DEFAULT_POSE.copy()
+SITTING_POSE[1] = 0.0       # left hip_roll
+SITTING_POSE[2] = -0.4079   # left hip_pitch
+SITTING_POSE[3] = 1.35      # left knee
+SITTING_POSE[4] = 0.0       # left ankle
+SITTING_POSE[10] = 0.0      # right hip_roll
+SITTING_POSE[11] = 0.4079   # right hip_pitch
+SITTING_POSE[12] = -1.35    # right knee
+SITTING_POSE[13] = 0.0      # right ankle
+SIT_Z = 0.07
+
 
 class TerminalInput:
     """Single-keypress reader on stdin (cbreak mode, background thread).
@@ -156,7 +172,7 @@ class TerminalInput:
 
     def __init__(self):
         self._queue = queue.Queue()
-        self.enabled = sys.stdin.isatty()
+        self.enabled = sys.stdin.isatty() and termios is not None
         self._fd = sys.stdin.fileno() if self.enabled else -1
         self._old_attrs = None
         self._stop = threading.Event()
@@ -207,6 +223,198 @@ class TerminalInput:
                 keys.append(self._queue.get_nowait())
             except queue.Empty:
                 return keys
+
+
+class CommandBar:
+    """Small Tk control panel for interactive MuJoCo policy rehearsal.
+
+    The panel intentionally writes only through ``PolicyInference``'s public
+    command methods.  That keeps the deployed 61D observation contract intact:
+    sliders change the same twist/head command slots as keyboard control.
+    Tk is driven by ``poll`` from the MuJoCo loop, so callbacks and policy
+    inference stay on one thread.
+    """
+
+    def __init__(self, policy, on_push=None, on_reset=None):
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+        except ImportError as exc:
+            raise RuntimeError("--command-bar requires Python's tkinter module") from exc
+
+        self.policy = policy
+        self.on_push = on_push
+        self.on_reset = on_reset
+        self.tk = tk
+        self.ttk = ttk
+        self.root = tk.Tk()
+        self.root.title("MicroDuck actions")
+        self.root.resizable(False, False)
+        self.root.attributes("-topmost", True)
+        self.root.protocol("WM_DELETE_WINDOW", self.root.withdraw)
+        self.status = tk.StringVar(value="Ready")
+
+        frame = ttk.Frame(self.root, padding=10)
+        frame.grid(sticky="nsew")
+        ttk.Label(frame, text="Actions", font=("Segoe UI", 12, "bold")).grid(
+            row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(frame, text="These buttons are in this window, not the MuJoCo menu.",
+                  foreground="#4a5568").grid(row=1, column=0, columnspan=3, sticky="w")
+        actions = ttk.Frame(frame)
+        actions.grid(row=2, column=0, columnspan=3, pady=(6, 0), sticky="ew")
+        menu = (
+            ("Walk", self.play_walk, policy.walking_session is not None),
+            ("Stand up", self.play_standup, policy.standing_session is not None and on_reset is not None),
+            ("Sit / stand", self.play_sit, policy.sit_session is not None),
+            ("Grab", self.play_grab, policy.ground_pick_session is not None),
+            ("Kick left", lambda: self.play_kick("kick_left"), "kick_left" in policy.behavior_sessions),
+            ("Kick right", lambda: self.play_kick("kick_right"), "kick_right" in policy.behavior_sessions),
+        )
+        if "roulade" in policy.behavior_sessions:
+            menu = menu + (("Roulade", lambda: self.play_kick("roulade"), True),)
+        for col, (text, callback, enabled) in enumerate(menu):
+            ttk.Button(actions, text=text, command=callback, width=14,
+                       state="normal" if enabled else "disabled").grid(
+                row=col // 2, column=col % 2, padx=3, pady=3, sticky="ew")
+
+        ttk.Label(frame, text="Motion command", font=("Segoe UI", 9, "bold")).grid(
+            row=3, column=0, columnspan=3, pady=(12, 2), sticky="w")
+
+        self.vx = tk.DoubleVar(value=float(policy.vel_cmd[0]))
+        self.vy = tk.DoubleVar(value=float(policy.vel_cmd[1]))
+        self.wz = tk.DoubleVar(value=float(policy.vel_cmd[2]))
+        self._add_scale(frame, 4, "Forward (m/s)", self.vx,
+                        policy.vel_min_x, policy.vel_max_x, 0.01)
+        self._add_scale(frame, 5, "Strafe (m/s)", self.vy,
+                        policy.vel_min_y, policy.vel_max_y, 0.01)
+        self._add_scale(frame, 6, "Turn (rad/s)", self.wz,
+                        -policy.vel_max_ang, policy.vel_max_ang, 0.05)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=7, column=0, columnspan=3, pady=(6, 0), sticky="ew")
+        ttk.Button(buttons, text="Stop / stand", command=self.stop).pack(side="left", expand=True, fill="x")
+        ttk.Button(buttons, text="Walk forward", command=lambda: self.set_twist(0.15, 0.0, 0.0)).pack(
+            side="left", padx=(6, 0), expand=True, fill="x")
+        ttk.Button(buttons, text="Turn left", command=lambda: self.set_twist(0.0, 0.0, 0.6)).pack(
+            side="left", padx=(6, 0), expand=True, fill="x")
+
+        if policy.new_cmd_obs:
+            ttk.Label(frame, text="Head pose command", font=("Segoe UI", 9, "bold")).grid(
+                row=8, column=0, columnspan=3, pady=(12, 2), sticky="w")
+            self.head_vars = [tk.DoubleVar(value=float(value)) for value in policy.head_offset]
+            for row, (label, variable) in enumerate(
+                zip(("Neck pitch", "Head pitch", "Head yaw", "Head roll"), self.head_vars), start=9
+            ):
+                self._add_scale(frame, row, f"{label} (rad)", variable,
+                                -policy.head_max, policy.head_max, 0.05, self._set_head)
+            ttk.Button(frame, text="Center head", command=self.center_head).grid(
+                row=13, column=0, columnspan=3, pady=(5, 0), sticky="ew")
+            reset_row = 14
+        else:
+            reset_row = 8
+        if on_reset is not None or on_push is not None:
+            ttk.Label(frame, text="Recovery / disturbance", font=("Segoe UI", 9, "bold")).grid(
+                row=reset_row, column=0, columnspan=3, pady=(10, 2), sticky="w")
+            rec = ttk.Frame(frame)
+            rec.grid(row=reset_row + 1, column=0, columnspan=3, sticky="ew")
+            if on_reset is not None:
+                ttk.Button(rec, text="Reset upright", command=lambda: self._trigger_reset("upright")).pack(side="left", padx=(0, 4))
+                ttk.Button(rec, text="Drop face-down", command=lambda: self._trigger_reset("face_down")).pack(side="left", padx=(0, 4))
+                ttk.Button(rec, text="Drop face-up", command=lambda: self._trigger_reset("face_up")).pack(side="left", padx=(0, 4))
+            if on_push is not None:
+                ttk.Button(rec, text="Random push", command=on_push).pack(side="left")
+            status_row = reset_row + 2
+        else:
+            status_row = reset_row
+
+        ttk.Label(frame, textvariable=self.status, foreground="#4a5568").grid(
+            row=status_row, column=0, columnspan=3, pady=(10, 0), sticky="w")
+        self.root.update_idletasks()
+        self.root.geometry("+40+40")
+        self.root.lift()
+        self.root.focus_force()
+
+    def _add_scale(self, frame, row, label, variable, minimum, maximum, resolution, command=None):
+        self.ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w")
+        scale = self.tk.Scale(frame, from_=minimum, to=maximum, resolution=resolution,
+                              orient="horizontal", variable=variable, showvalue=True,
+                              length=205, command=command or self._set_twist)
+        scale.grid(row=row, column=1, columnspan=2, sticky="ew")
+
+    def _release_modes(self):
+        """Drop an in-progress behavior so the next menu action can start."""
+        policy = self.policy
+        policy.ground_pick_mode = False
+        policy.sit_mode = False
+        policy.slope_mode = False
+        policy.behavior_mode = None
+        policy.behavior_time_left = 0.0
+
+    def play_walk(self):
+        self._release_modes()
+        self.set_twist(0.2, 0.0, 0.0)
+
+    def play_standup(self):
+        if self.on_reset is not None:
+            self.on_reset("sitting")
+        self.set_twist(0.0, 0.0, 0.0)
+
+    def play_sit(self):
+        if not self.policy.sit_mode:
+            self._release_modes()
+        self.set_twist(0.0, 0.0, 0.0)
+        self.policy.toggle_sit()
+
+    def play_grab(self):
+        self._release_modes()
+        self.set_twist(0.0, 0.0, 0.0)
+        self.policy.trigger_ground_pick()
+
+    def play_kick(self, name):
+        self._release_modes()
+        self.set_twist(0.0, 0.0, 0.0)
+        self.policy.trigger_behavior(name)
+
+    def _set_twist(self, _value=None):
+        self.policy.set_vel_cmd(self.vx.get(), self.vy.get(), self.wz.get())
+
+    def _set_head(self, _value=None):
+        self.policy.head_offset[:] = [value.get() for value in self.head_vars]
+        self.policy._update_command()
+
+    def set_twist(self, vx, vy, wz):
+        self.vx.set(vx)
+        self.vy.set(vy)
+        self.wz.set(wz)
+        self._set_twist()
+
+    def _trigger_reset(self, mode):
+        if self.on_reset is not None:
+            self.on_reset(mode)
+        self.vx.set(0.0)
+        self.vy.set(0.0)
+        self.wz.set(0.0)
+
+    def stop(self):
+        self.set_twist(0.0, 0.0, 0.0)
+
+    def center_head(self):
+        for variable in self.head_vars:
+            variable.set(0.0)
+        self._set_head()
+
+    def poll(self):
+        """Service Tk events and show the currently active policy."""
+        try:
+            self.status.set(
+                f"Active: {self.policy.current_policy}  |  "
+                f"cmd: {self.policy.vel_cmd[0]:+.2f}, {self.policy.vel_cmd[1]:+.2f}, {self.policy.vel_cmd[2]:+.2f}"
+            )
+            self.root.update_idletasks()
+            self.root.update()
+        except self.tk.TclError:
+            # The user closed the panel. Keep the simulation running.
+            return
 
 
 class PolicyInference:
@@ -1197,6 +1405,9 @@ def main():
                         help="Use the unified 13D command obs layout (twist+head_pose+body_pose). "
                              "Required for policies trained with the new pose-command-tracking setup. "
                              "Old policies (51D obs, head_offset added to ctrl) need this flag OFF.")
+    parser.add_argument("--command-bar", action="store_true",
+                        help="Open a small desktop command bar with velocity/head sliders and "
+                             "buttons for any loaded behaviors. Useful when stdin is not a TTY.")
     parser.add_argument("--no-bam", action="store_true",
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
@@ -1481,6 +1692,55 @@ def main():
         data.qvel[_trunk_qvel_adr + 1] = vy
         print(f"PUSH applied: v=[{vx:.2f}, {vy:.2f}, 0] m/s (angle={np.degrees(angle):.0f}°)")
 
+    def reset_robot(pose_mode="upright"):
+        """Reset the robot to upright, face-down, or face-up so any behavior
+        (including stand-up recovery) can be re-tested without restarting."""
+        policy.ground_pick_mode = False
+        policy.sit_mode = False
+        policy.slope_mode = False
+        policy.behavior_mode = None
+        policy.behavior_time_left = 0.0
+        policy.last_action[:] = 0.0
+        if policy.action_buffer is not None:
+            for buf in policy.action_buffer:
+                buf[:] = 0.0
+
+        if pose_mode == "sitting":
+            z0 = SIT_Z
+            joint_pose = SITTING_POSE[:policy.n_joints]
+            quat = [1.0, 0.0, 0.0, 0.0]
+        elif pose_mode == "upright":
+            z0 = 0.1385 if args.roller else 0.125
+            joint_pose = policy.default_pose
+            quat = [1.0, 0.0, 0.0, 0.0]
+        else:
+            z0 = 0.08
+            joint_pose = policy.default_pose
+            if pose_mode == "face_down":
+                quat = [math.cos(math.pi / 4), 0.0, math.sin(math.pi / 4), 0.0]
+            else:
+                quat = [math.cos(math.pi / 4), 0.0, -math.sin(math.pi / 4), 0.0]
+
+        data.qpos[qpos_adr + 0] = 0.0
+        data.qpos[qpos_adr + 1] = 0.0
+        data.qpos[qpos_adr + 2] = z0
+        data.qpos[qpos_adr + 3:qpos_adr + 7] = quat
+        data.qvel[_trunk_qvel_adr:_trunk_qvel_adr + 6] = 0.0
+        for i, (q_idx, v_idx) in enumerate(zip(policy.joint_qpos_indices, policy.joint_qvel_indices)):
+            data.qpos[q_idx] = joint_pose[i]
+            data.qvel[v_idx] = 0.0
+        if bam_ctrl is not None:
+            bam_ctrl.reset(data.qpos)
+        policy.set_position_targets(joint_pose)
+        mujoco.mj_forward(model, data)
+        policy.set_vel_cmd(0.0, 0.0, 0.0)
+        print(f"Robot reset: {pose_mode} [{policy.current_policy}]")
+
+    command_bar = None
+    if args.command_bar:
+        command_bar = CommandBar(policy, on_push=random_push, on_reset=reset_robot)
+        print("Desktop command bar: open (closing it leaves the simulation running)")
+
     # Keys come from the TERMINAL (raw stdin, see TerminalInput) — not from the
     # MuJoCo viewer window, whose keypresses also fire built-in visualization
     # shortcuts. `key` is a symbolic name: "up"/"down"/"left"/"right", " ", or
@@ -1661,6 +1921,9 @@ def main():
 
             while viewer.is_running() and not quit_requested:
                 step_start = time.time()
+
+                if command_bar is not None:
+                    command_bar.poll()
 
                 for key in term.get_keys():
                     handle_key(key)

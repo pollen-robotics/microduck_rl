@@ -1,0 +1,345 @@
+<meta name="dash-one-writer">
+<meta name="dash-form" content="dashboard">
+<style>
+  .md { display: grid; gap: var(--cds-gap-xl); font-family: var(--font-anthropic-sans); color: var(--color-fg); }
+  .md h1 { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); margin: 0; text-wrap: balance; }
+  .md h2 { font-size: var(--cds-font-size-heading); font-weight: var(--cds-font-weight-medium); margin: 0; text-wrap: balance; }
+  .md p { margin: 0; max-width: 68ch; line-height: 1.5; }
+  .md .muted { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .md .head { display: grid; gap: var(--cds-gap-sm); }
+  .md .lede { font-size: var(--cds-font-size-body); }
+  .md section { display: grid; gap: var(--cds-gap-md); min-width: 0; }
+  .md .tiles { display: grid; gap: var(--cds-gap-md); grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .md .tile { background: var(--color-panel); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); padding: var(--cds-pad-lg); display: grid; gap: var(--cds-gap-xs); min-width: 0; }
+  .md .tile .k { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); letter-spacing: .02em; }
+  .md .tile .v { font-family: var(--font-anthropic-serif); font-weight: 400; font-size: var(--cds-font-size-title); font-variant-numeric: tabular-nums; }
+  .md .tile .s { color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .md .controls { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); align-items: center; }
+  .md .controls label { display: flex; gap: var(--cds-gap-sm); align-items: center; font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .md .chart { position: relative; min-height: 300px; min-width: 0; }
+  .md .chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .md .chart text { fill: var(--cds-text-secondary); font-size: var(--cds-font-size-caption); font-family: var(--font-anthropic-sans); }
+  .md .chart .axis path, .md .chart .axis line { stroke: var(--cds-chart-axis); }
+  .md .chart .grid line { stroke: var(--cds-chart-grid); }
+  .md .chart .grid path { display: none; }
+  .md .tip { position: absolute; pointer-events: none; background: var(--cds-surface-popover); border: 1px solid var(--cds-border); box-shadow: var(--cds-shadow-popover); border-radius: var(--cds-radius); padding: var(--cds-pad-sm) var(--cds-pad-md); font-size: var(--cds-font-size-caption); white-space: nowrap; font-variant-numeric: tabular-nums; z-index: 2; }
+  .md .tip b { font-weight: var(--cds-font-weight-medium); }
+  .md .legend { display: flex; flex-wrap: wrap; gap: var(--cds-gap-md); font-size: var(--cds-font-size-caption); color: var(--color-fg-muted); }
+  .md .legend span { display: inline-flex; gap: 6px; align-items: center; }
+  .md .legend i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .md .legend i.ref { background: none; border-top: 2px dashed var(--cds-chart-reference); height: 0; }
+  .md .twocol { display: grid; gap: var(--cds-gap-xl); grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  .md .tablewrap { overflow-x: auto; }
+  .md table { border-collapse: collapse; width: 100%; font-size: var(--cds-font-size-caption); font-variant-numeric: tabular-nums; }
+  .md th, .md td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--color-border-line); white-space: nowrap; }
+  .md th { color: var(--color-fg-muted); font-weight: var(--cds-font-weight-medium); }
+  .md td.num, .md th.num { text-align: right; }
+  .md .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--color-border-line); }
+  .md .pill.run { color: var(--color-ok); border-color: var(--color-ok); }
+  .md .pill.queue { color: var(--color-fg-muted); }
+  .md .pill.bad { color: var(--color-bad); border-color: var(--color-bad); }
+  .md .pill.good { color: var(--color-ok); border-color: var(--color-ok); }
+  .md details summary { cursor: pointer; color: var(--color-fg-muted); font-size: var(--cds-font-size-caption); }
+  .md details ul { margin: var(--cds-gap-sm) 0 0; padding-left: 1.2em; line-height: 1.6; max-width: 72ch; }
+</style>
+
+<div class="md">
+  <header class="head" id="top">
+    <h1>Microduck Training Board</h1>
+    <p class="lede" id="takeaway">After <b data-draw="t-min" data-source="latest" data-field="wall_min" data-where="algo=PPO" class="dash-skeleton">—</b> minutes of training on the same V100 GPU, the walking policy trained with PPO is at reward <b data-draw="t-ppo" data-source="latest" data-field="reward" data-where="algo=PPO" class="dash-skeleton">—</b> and the one trained with FastTD3 at <b data-draw="t-td3" data-source="latest" data-field="reward" data-where="algo=FastTD3" class="dash-skeleton">—</b>. <span data-draw="t-lead">—</span> The fair verdict comes at the 8-hour mark.</p>
+    <p class="muted">Both runs: Mjlab-Velocity-Flat-MicroDuck, 4096 simulated ducks, isu HPC (Tesla V100 32 GB). The other eight trainings are queued behind them.</p>
+  </header>
+
+  <section id="race">
+    <h2>PPO vs FastTD3 on walking</h2>
+    <div class="tiles">
+      <div class="tile" id="tile-ppo-reward"><span class="k">PPO reward</span><span class="v" data-draw="k-ppo-r" data-source="latest" data-field="reward" data-where="algo=PPO">—</span><span class="s">mean episode return, higher is better</span></div>
+      <div class="tile" id="tile-td3-reward"><span class="k">FastTD3 reward</span><span class="v" data-draw="k-td3-r" data-source="latest" data-field="reward" data-where="algo=FastTD3">—</span><span class="s">mean episode return, higher is better</span></div>
+      <div class="tile" id="tile-ppo-speed"><span class="k">PPO simulation speed</span><span class="v" data-draw="k-ppo-f" data-source="latest" data-field="steps_per_s" data-where="algo=PPO">—</span><span class="s">duck-steps per second</span></div>
+      <div class="tile" id="tile-td3-speed"><span class="k">FastTD3 simulation speed</span><span class="v" data-draw="k-td3-f" data-source="latest" data-field="steps_per_s" data-where="algo=FastTD3">—</span><span class="s">duck-steps per second (more time goes to learning updates)</span></div>
+    </div>
+    <div class="controls">
+      <label for="md-metric">Show
+        <select class="dash-select" id="md-metric" aria-label="Metric">
+          <option value="reward">Reward</option>
+          <option value="episode_len">Episode length (steps survived, max 1000)</option>
+          <option value="fall_share">Share of episodes ending in a fall</option>
+          <option value="err_xy">Speed tracking error (lower is better)</option>
+          <option value="err_yaw">Turn tracking error (lower is better)</option>
+        </select>
+      </label>
+      <label for="md-x">against
+        <select class="dash-select" id="md-x" aria-label="X axis">
+          <option value="wall_min">Wall-clock minutes (the fair comparison)</option>
+          <option value="env_steps_m">Simulation steps, millions (sample efficiency)</option>
+        </select>
+      </label>
+    </div>
+    <div class="legend" id="race-legend">
+      <span><i data-draw="sw-ppo"></i>PPO</span>
+      <span><i data-draw="sw-td3"></i>FastTD3</span>
+    </div>
+    <div class="chart" id="race-chart" data-source="algo" data-draw="race"></div>
+    <p class="muted">Each point averages the 6 most recent logged values. Tracking errors are mjlab's per-episode metrics, comparable between the two runs but not in m/s.</p>
+  </section>
+
+  <div class="twocol">
+    <section id="turning">
+      <h2>Turning before the fix</h2>
+      <p>The exported policies were asked to turn on the spot at a fixed rate. Breakdance never turned, crazy reached about a quarter of the rate, and athlete ignored anything under 0.6 rad/s. All three runs in the queue train with the fix.</p>
+      <div class="legend" id="turn-legend">
+        <span><i data-draw="sw-bd"></i>breakdance</span>
+        <span><i data-draw="sw-cr"></i>crazy</span>
+        <span><i data-draw="sw-at"></i>athlete</span>
+        <span><i class="ref"></i>perfect tracking</span>
+      </div>
+      <div class="chart" id="turn-chart" data-source="turns" data-draw="turns"></div>
+      <p class="muted">Old exported ONNX policies, CPU MuJoCo with the BAM servo model, 4 tries of 4 s per rate, 0 falls. Measured 2026-11-24.</p>
+    </section>
+
+    <section id="moves">
+      <h2>Dance moves before the fix</h2>
+      <p>The dance policy tracked the wiggle (twisting back and forth) but not the spin, which needs real stepping.</p>
+      <div class="tablewrap">
+        <table data-source="moves" data-row-key="move" id="moves-table">
+          <thead><tr><th data-field="move">Move</th><th data-field="falls_of_6" class="num">Falls (of 6)</th><th data-field="yaw_cmd_mean" class="num">Asked turn rate, rad/s</th><th data-field="yaw_gain" class="num">Turn achieved, share of asked</th><th data-field="yaw_drift" class="num">Unwanted turning, rad/s</th></tr></thead>
+          <tbody data-draw="moves-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section id="jump">
+    <h2>Can the duck jump?</h2>
+    <p>Yes, briefly. An optimizer searched crouch, push and leg-tuck timings on the simulated robot with its real servo model. With full-body collisions it stays airborne about 0.13 s at the normal 7.4 V battery. The earlier "no" came from a weaker test, and one result was a simulation artefact.</p>
+    <div class="tablewrap">
+      <table data-source="jump" data-row-key="test,battery_v" id="jump-table">
+        <thead><tr><th data-field="test">Test</th><th data-field="battery_v" class="num">Battery, V</th><th data-field="flight_ms" class="num">Time in the air, ms</th><th data-field="trunk_rise_cm" class="num">Trunk rise, cm</th><th data-field="fell">Fell over</th></tr></thead>
+        <tbody data-draw="jump-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="plan">
+    <h2>Run plan on the isu HPC</h2>
+    <p>The eight queued trainings share two GPUs, up to four at a time each, once the walking comparison ends. Checkpoints are saved every 500 iterations.</p>
+    <div class="tablewrap">
+      <table data-source="plan" data-row-key="run" id="plan-table">
+        <thead><tr><th data-field="order" class="num">#</th><th data-field="skill">Skill</th><th data-field="run">Run</th><th data-field="algo">Algorithm</th><th data-field="ducks" class="num">Ducks</th><th data-field="length" class="num">Length</th><th data-field="job">Slurm job</th><th data-field="status">Status</th></tr></thead>
+        <tbody data-draw="plan-body"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <details id="next">
+    <summary>What this page will add as runs finish</summary>
+    <ul>
+      <li>Training curves for athlete, crazy, breakdance and the five site skills (get back up, roller skating, sit &amp; stand, grab, kick).</li>
+      <li>The turning test repeated on the new policies, next to the old results above.</li>
+      <li>Jump results from the trained athlete: time in the air and which part touches the floor on landing.</li>
+      <li>Per-skill success rates once each policy is exported.</li>
+    </ul>
+  </details>
+</div>
+
+<script>
+  dash.calc('latest', {
+    inputs: ['algo'],
+    title: 'Latest point per algorithm',
+    description: 'The last logged point of each run in the walking comparison.',
+    fn: (curves) => ['PPO', 'FastTD3'].map((a) => {
+      const rows = curves.filter((r) => r.algo === a);
+      const last = rows.reduce((m, r) => (+r.wall_min > +m.wall_min ? r : m), rows[0]);
+      return { algo: a, wall_min: Math.round(+last.wall_min), reward: +(+last.reward).toFixed(1), steps_per_s: +last.steps_per_s };
+    }),
+  });
+
+  window.mdFmt = {
+    int: d3.format(','),
+    short: d3.format('.3~s'),
+  };
+  window.mdAlgoColor = (a) => (a === 'PPO' ? dash.colors[0] : dash.colors[1]);
+  window.mdPolicyColor = { breakdance: () => dash.colors[2], crazy: () => dash.colors[3], athlete: () => dash.colors[0] };
+
+  const latest = (algo, field) => {
+    const g = dash.data('latest');
+    if (g.status !== 'ok' || !g.data) return null;
+    const r = g.data.find((x) => x.algo === algo);
+    return r ? r[field] : null;
+  };
+  const fill = (name, algo, field, fmt) => dash.draw(name, (el) => {
+    const v = latest(algo, field);
+    el.textContent = v == null ? '—' : fmt(v);
+    if (dash.data('latest').status !== 'loading') el.classList.remove('dash-skeleton');
+  });
+  fill('t-min', 'PPO', 'wall_min', (v) => window.mdFmt.int(v));
+  fill('t-ppo', 'PPO', 'reward', (v) => v.toFixed(1));
+  fill('t-td3', 'FastTD3', 'reward', (v) => v.toFixed(1));
+  fill('k-ppo-r', 'PPO', 'reward', (v) => v.toFixed(1));
+  fill('k-td3-r', 'FastTD3', 'reward', (v) => v.toFixed(1));
+  fill('k-ppo-f', 'PPO', 'steps_per_s', (v) => window.mdFmt.short(v));
+  fill('k-td3-f', 'FastTD3', 'steps_per_s', (v) => window.mdFmt.short(v));
+  dash.draw('t-lead', (el) => {
+    const p = latest('PPO', 'reward'), t = latest('FastTD3', 'reward');
+    el.textContent = p == null || t == null ? '' : (p >= t ? 'PPO leads so far.' : 'FastTD3 leads so far.');
+  });
+
+  const swatch = (name, colorFn) => dash.draw(name, (el) => { el.style.background = colorFn(); });
+  swatch('sw-ppo', () => window.mdAlgoColor('PPO'));
+  swatch('sw-td3', () => window.mdAlgoColor('FastTD3'));
+  swatch('sw-bd', window.mdPolicyColor.breakdance);
+  swatch('sw-cr', window.mdPolicyColor.crazy);
+  swatch('sw-at', window.mdPolicyColor.athlete);
+
+  document.querySelectorAll('#md-metric, #md-x').forEach((s) => s.addEventListener('change', () => dash.draw('race')));
+</script>
+
+<script>
+  const METRIC_LABEL = {
+    reward: 'Reward', episode_len: 'Episode length', fall_share: 'Fall share',
+    err_xy: 'Speed tracking error', err_yaw: 'Turn tracking error',
+  };
+  const X_LABEL = { wall_min: 'Wall-clock minutes', env_steps_m: 'Simulation steps (millions)' };
+
+  dash.draw('race', {
+    mount(el) {
+      const svg = d3.select(el).append('svg').attr('role', 'img');
+      const tip = d3.select(el).append('div').attr('class', 'tip').style('display', 'none');
+      return { svg, tip };
+    },
+    update(el, { svg, tip }) {
+      const g = dash.data('algo');
+      svg.selectAll('*').remove();
+      if (g.status !== 'ok') {
+        svg.attr('viewBox', '0 0 400 60');
+        svg.append('text').attr('x', 0).attr('y', 30).text(g.status === 'error' ? 'The training log could not be loaded.' : 'Loading…');
+        return;
+      }
+      const msel = document.querySelector('#md-metric'), xsel = document.querySelector('#md-x');
+      const m = msel ? msel.value : 'reward', xk = xsel ? xsel.value : 'wall_min';
+      const rows = g.data.map((r) => ({ algo: r.algo, x: +r[xk], y: +r[m] })).filter((r) => isFinite(r.x) && isFinite(r.y));
+      const W = Math.max(300, el.clientWidth), H = Math.max(260, Math.min(380, W * 0.5));
+      const M = { t: 12, r: 70, b: 40, l: 52 };
+      svg.attr('viewBox', `0 0 ${W} ${H}`).attr('aria-label', `${METRIC_LABEL[m]} against ${X_LABEL[xk]} for PPO and FastTD3`);
+      const x = d3.scaleLinear().domain(d3.extent(rows, (r) => r.x)).nice().range([M.l, W - M.r]);
+      const y = d3.scaleLinear().domain(d3.extent(rows, (r) => r.y)).nice().range([H - M.b, M.t]);
+      const yfmt = m === 'fall_share' ? d3.format('.0%') : d3.format('~s');
+      svg.append('g').attr('class', 'grid').attr('transform', `translate(${M.l},0)`)
+        .call(d3.axisLeft(y).ticks(5).tickSize(-(W - M.l - M.r)).tickFormat(''));
+      svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - M.b})`).call(d3.axisBottom(x).ticks(Math.max(3, Math.floor(W / 110))));
+      svg.append('g').attr('class', 'axis').attr('transform', `translate(${M.l},0)`).call(d3.axisLeft(y).ticks(5).tickFormat(yfmt));
+      svg.append('text').attr('x', W - M.r).attr('y', H - 6).attr('text-anchor', 'end').text(X_LABEL[xk]);
+      const byAlgo = d3.group(rows, (r) => r.algo);
+      const line = d3.line().x((r) => x(r.x)).y((r) => y(r.y));
+      for (const [a, rs] of byAlgo) {
+        rs.sort((p, q) => p.x - q.x);
+        svg.append('path').attr('fill', 'none').style('stroke', window.mdAlgoColor(a)).attr('stroke-width', 2).attr('d', line(rs));
+        const end = rs[rs.length - 1];
+        svg.append('circle').attr('cx', x(end.x)).attr('cy', y(end.y)).attr('r', 3.5).style('fill', window.mdAlgoColor(a));
+        svg.append('text').attr('x', x(end.x) + 6).attr('y', y(end.y) + 4).text(a);
+      }
+      const cross = svg.append('line').style('stroke', 'var(--cds-chart-reference)').attr('y1', M.t).attr('y2', H - M.b).style('display', 'none');
+      const vfmt = m === 'fall_share' ? d3.format('.1%') : d3.format(',.2~f');
+      svg.append('rect').attr('x', M.l).attr('y', M.t).attr('width', W - M.l - M.r).attr('height', H - M.t - M.b)
+        .attr('fill', 'transparent')
+        .on('pointermove', (ev) => {
+          const [px] = d3.pointer(ev);
+          const xv = x.invert(px);
+          const near = [...byAlgo].map(([a, rs]) => [a, rs[Math.max(0, Math.min(rs.length - 1, d3.bisector((r) => r.x).center(rs, xv)))]]);
+          cross.attr('x1', px).attr('x2', px).style('display', null);
+          tip.style('display', null).html('');
+          tip.append('div').text(`${X_LABEL[xk]}: ${d3.format(',.1f')(xv)}`);
+          for (const [a, r] of near) tip.append('div').html(`<b></b> `).call((d) => { d.select('b').text(a); d.append('span').text(`${vfmt(r.y)}`); });
+          const tw = tip.node().offsetWidth;
+          tip.style('left', `${Math.min(px + 12, el.clientWidth - tw - 4)}px`).style('top', `${M.t + 4}px`);
+        })
+        .on('pointerleave', () => { cross.style('display', 'none'); tip.style('display', 'none'); });
+    },
+  });
+
+  dash.draw('turns', {
+    mount(el) {
+      return { svg: d3.select(el).append('svg').attr('role', 'img').attr('aria-label', 'Achieved against commanded turn rate for the old breakdance, crazy and athlete policies') };
+    },
+    update(el, { svg }) {
+      const g = dash.data('turns');
+      svg.selectAll('*').remove();
+      if (g.status !== 'ok') {
+        svg.attr('viewBox', '0 0 400 60');
+        svg.append('text').attr('x', 0).attr('y', 30).text(g.status === 'error' ? 'The turning results could not be loaded.' : 'Loading…');
+        return;
+      }
+      const rows = g.data.map((r) => ({ p: r.policy, c: +r.cmd_rad_s, a: +r.achieved_rad_s }));
+      const W = Math.max(280, el.clientWidth), H = Math.max(240, Math.min(330, W * 0.75));
+      const M = { t: 12, r: 78, b: 40, l: 44 };
+      svg.attr('viewBox', `0 0 ${W} ${H}`);
+      const x = d3.scaleLinear().domain([0, 2.1]).range([M.l, W - M.r]);
+      const y = d3.scaleLinear().domain([-0.1, 2.1]).range([H - M.b, M.t]);
+      svg.append('g').attr('class', 'grid').attr('transform', `translate(${M.l},0)`).call(d3.axisLeft(y).ticks(5).tickSize(-(W - M.l - M.r)).tickFormat(''));
+      svg.append('g').attr('class', 'axis').attr('transform', `translate(0,${H - M.b})`).call(d3.axisBottom(x).tickValues([0, 0.5, 1, 1.5, 2]));
+      svg.append('g').attr('class', 'axis').attr('transform', `translate(${M.l},0)`).call(d3.axisLeft(y).tickValues([0, 0.5, 1, 1.5, 2]));
+      svg.append('text').attr('x', W - M.r).attr('y', H - 6).attr('text-anchor', 'end').text('Asked turn rate, rad/s');
+      svg.append('text').attr('x', M.l).attr('y', M.t - 2).text('Achieved, rad/s');
+      svg.append('line').attr('x1', x(0)).attr('y1', y(0)).attr('x2', x(2.0)).attr('y2', y(2.0))
+        .style('stroke', 'var(--cds-chart-reference)').attr('stroke-dasharray', '4 4');
+      const line = d3.line().x((r) => x(r.c)).y((r) => y(r.a));
+      for (const [p, rs] of d3.group(rows, (r) => r.p)) {
+        rs.sort((u, v) => u.c - v.c);
+        const col = (window.mdPolicyColor[p] || (() => dash.colors[0]))();
+        svg.append('path').attr('fill', 'none').style('stroke', col).attr('stroke-width', 2).attr('d', line(rs));
+        svg.selectAll(null).data(rs).join('circle').attr('cx', (r) => x(r.c)).attr('cy', (r) => y(r.a)).attr('r', 3).style('fill', col);
+        const end = rs[rs.length - 1];
+        svg.append('text').attr('x', x(end.c) + 6).attr('y', y(end.a) + 4).text(`${p} ${end.a.toFixed(2)}`);
+      }
+    },
+  });
+
+  const cell = (tr, v, cls) => { const td = tr.append('td').text(v == null || v === '' ? '—' : v); if (cls) td.attr('class', cls); return td; };
+
+  dash.draw('moves-body', (el) => {
+    const g = dash.data('moves');
+    const tb = d3.select(el); tb.selectAll('*').remove();
+    if (g.status !== 'ok') { tb.append('tr').append('td').attr('colspan', 5).text(g.status === 'error' ? 'The dance results could not be loaded.' : 'Loading…'); return; }
+    for (const r of g.data) {
+      const tr = tb.append('tr');
+      cell(tr, r.move);
+      cell(tr, r.falls_of_6, 'num');
+      cell(tr, r.yaw_cmd_mean && +r.yaw_cmd_mean > 0 ? (+r.yaw_cmd_mean).toFixed(2) : null, 'num');
+      const gainTd = tr.append('td').attr('class', 'num');
+      if (r.yaw_gain) gainTd.append('span').attr('class', `pill ${+r.yaw_gain < 0.5 ? 'bad' : 'good'}`).text(d3.format('.0%')(+r.yaw_gain));
+      else gainTd.text('—');
+      cell(tr, r.yaw_drift ? (+r.yaw_drift).toFixed(2) : null, 'num');
+    }
+  });
+
+  dash.draw('jump-body', (el) => {
+    const g = dash.data('jump');
+    const tb = d3.select(el); tb.selectAll('*').remove();
+    if (g.status !== 'ok') { tb.append('tr').append('td').attr('colspan', 5).text(g.status === 'error' ? 'The jump results could not be loaded.' : 'Loading…'); return; }
+    for (const r of g.data) {
+      const tr = tb.append('tr').attr('data-key', `${encodeURIComponent(r.test)},${encodeURIComponent(r.battery_v)}`);
+      cell(tr, r.test);
+      cell(tr, (+r.battery_v).toFixed(1), 'num');
+      cell(tr, r.flight_ms, 'num');
+      cell(tr, (+r.trunk_rise_cm).toFixed(1), 'num');
+      cell(tr, r.fell);
+    }
+  });
+
+  dash.draw('plan-body', (el) => {
+    const g = dash.data('plan');
+    const tb = d3.select(el); tb.selectAll('*').remove();
+    if (g.status !== 'ok') { tb.append('tr').append('td').attr('colspan', 8).text(g.status === 'error' ? 'The run plan could not be loaded.' : 'Loading…'); return; }
+    for (const r of g.data) {
+      const tr = tb.append('tr');
+      cell(tr, r.order, 'num');
+      cell(tr, r.skill);
+      cell(tr, r.run);
+      cell(tr, r.algo);
+      cell(tr, window.mdFmt.int(+r.ducks), 'num');
+      cell(tr, r.length, 'num');
+      cell(tr, r.job);
+      tr.append('td').append('span').attr('class', `pill ${r.status === 'Running' ? 'run' : 'queue'}`).text(r.status);
+    }
+  });
+</script>

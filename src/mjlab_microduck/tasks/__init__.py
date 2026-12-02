@@ -44,6 +44,7 @@ from .microduck_ground_pick_env_cfg import (
 )
 from .microduck_ball_kick_env_cfg import (
     make_microduck_ball_kick_env_cfg,
+    MicroduckBallKickLeftRlCfg,
     MicroduckBallKickRlCfg,
 )
 from .microduck_sitstand_env_cfg import (
@@ -78,7 +79,46 @@ from .microduck_roulade_env_cfg import (
     make_microduck_roulade_env_cfg,
     MicroduckRouladeRlCfg,
 )
+from .microduck_crazy_env_cfg import (
+    make_microduck_crazy_env_cfg,
+    MicroduckCrazyRlCfg,
+)
+from .microduck_breakdance_env_cfg import (
+    make_microduck_breakdance_env_cfg,
+    MicroduckBreakdanceRlCfg,
+)
+from .microduck_athlete_env_cfg import (
+    make_microduck_athlete_env_cfg,
+    MicroduckAthleteRlCfg,
+)
 from .backlash import make_backlash_variant
+
+# Athlete — walk forward, top-speed "run", and a hop button (crouch-and-pop).
+register_mjlab_task(
+    task_id="Mjlab-Athlete-Flat-MicroDuck",
+    env_cfg=make_microduck_athlete_env_cfg(),
+    play_env_cfg=make_microduck_athlete_env_cfg(play=True),
+    rl_cfg=MicroduckAthleteRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Breakdance (toprock) — random dance moves driven by a hidden director command.
+register_mjlab_task(
+    task_id="Mjlab-Breakdance-Flat-MicroDuck",
+    env_cfg=make_microduck_breakdance_env_cfg(),
+    play_env_cfg=make_microduck_breakdance_env_cfg(play=True),
+    rl_cfg=MicroduckBreakdanceRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Crazy Duck — zoomies + headbanging + chaos pushes (fun task, walk recipe base).
+register_mjlab_task(
+    task_id="Mjlab-Crazy-Flat-MicroDuck",
+    env_cfg=make_microduck_crazy_env_cfg(),
+    play_env_cfg=make_microduck_crazy_env_cfg(play=True),
+    rl_cfg=MicroduckCrazyRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
 
 # Standard velocity task
 register_mjlab_task(
@@ -164,6 +204,15 @@ register_mjlab_task(
     env_cfg=make_microduck_ball_kick_env_cfg(),
     play_env_cfg=make_microduck_ball_kick_env_cfg(play=True),
     rl_cfg=MicroduckBallKickRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Left-footed kick (same recipe, kick_foot="left"): Pollen's ball_kick_left twin.
+register_mjlab_task(
+    task_id="Mjlab-BallKick-Left-Flat-MicroDuck",
+    env_cfg=make_microduck_ball_kick_env_cfg(kick_foot="left"),
+    play_env_cfg=make_microduck_ball_kick_env_cfg(play=True, kick_foot="left"),
+    rl_cfg=MicroduckBallKickLeftRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

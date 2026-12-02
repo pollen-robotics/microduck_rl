@@ -4582,6 +4582,127 @@ def set_random_crouch_state(
     env.sim.data.qvel[env_ids, :] = 0.0
 
 
+# Head-tripod anchors (StandUp, 2026-11-28): the two end states the get-back-up
+# policy parked in from face-down / face-up (04b_getbackup_fix @12500, measured
+# by scripts/hpc/diag_getbackup.py): feet + jaw on the floor, static within 0.5 s.
+# (trunk pitch deg, trunk z m, joints by name — the rest stay at HOME). Positive
+# pitch = nose down. Face-down: legs ~stand, neck pinned at its -1.57 limit, head
+# planted ahead of the feet. Face-up: trunk low and leaning back on the head.
+_TRIPOD_ANCHORS = (
+    (33.0, 0.112, {
+        "left_hip_pitch": -0.49, "left_ankle": 0.44, "neck_pitch": -1.57,
+        "head_pitch": 0.13, "right_hip_pitch": 0.29, "right_ankle": -0.45,
+    }),
+    (-65.0, 0.061, {
+        "left_hip_pitch": -0.48, "left_ankle": 0.45, "neck_pitch": 1.04,
+        "head_pitch": 0.09, "right_hip_pitch": 0.50, "right_ankle": -0.46,
+    }),
+)
+
+
+def set_random_tripod_state(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    prob: float = 0.0,
+    face_down_frac: float = 0.5,
+    joint_noise: float = 0.08,
+    pitch_noise_deg: float = 6.0,
+    roll_max_deg: float = 8.0,
+    z_margin: tuple[float, float] = (0.004, 0.012),
+):
+    """Reset a random `prob` fraction of `env_ids` into a head-tripod pose.
+
+    Reverse curriculum for the StandUp last mile: from both lying poses the
+    policy reached feet+head support in 0.5 s and never left it, so "lift the
+    head and get the CoM over the feet" got no on-policy data. Runs AFTER
+    set_random_ground_state (overwrites the chosen envs). Joints not in the
+    anchor stay at HOME; noise on servo joints only; random yaw.
+    """
+    if env_ids is None or len(env_ids) == 0 or prob <= 0.0:
+        return
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+    env_ids = env_ids[torch.rand(len(env_ids), device=env.device) < prob]
+    num = len(env_ids)
+    if num == 0:
+        return
+    asset: Entity = env.scene[asset_cfg.name]
+    is_fd = torch.rand(num, device=env.device) < face_down_frac
+
+    joints = asset.data.default_joint_pos[env_ids].clone()
+    pitch = torch.empty(num, device=env.device)
+    z = torch.empty(num, device=env.device)
+    for k, (pitch_deg, z0, overrides) in enumerate(_TRIPOD_ANCHORS):
+        sel = is_fd if k == 0 else ~is_fd
+        pitch[sel] = math.radians(pitch_deg)
+        z[sel] = z0
+        for name, val in overrides.items():
+            ids, _ = asset.find_joints(f"^{name}$")
+            joints[sel, ids[0]] = val
+    noise_mask = torch.zeros(joints.shape[1], device=joints.device)
+    noise_mask[_servo_joint_ids(env, asset)] = 1.0
+    joints += (torch.rand_like(joints) * 2 - 1) * joint_noise * noise_mask
+    lo, hi = asset.data.joint_pos_limits[env_ids, :, 0], asset.data.joint_pos_limits[env_ids, :, 1]
+    joints = torch.minimum(torch.maximum(joints, lo), hi)
+
+    pitch = pitch + (torch.rand(num, device=env.device) * 2 - 1) * math.radians(pitch_noise_deg)
+    roll = (torch.rand(num, device=env.device) * 2 - 1) * math.radians(roll_max_deg)
+    yaw = torch.rand(num, device=env.device) * 2 * np.pi - np.pi
+    cy = torch.cos(yaw * 0.5); sy = torch.sin(yaw * 0.5)
+    cp = torch.cos(pitch * 0.5); sp = torch.sin(pitch * 0.5)
+    cr = torch.cos(roll * 0.5); sr = torch.sin(roll * 0.5)
+    quat = torch.stack([
+        cr * cp * cy + sr * sp * sy,
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+    ], dim=1)
+    z = z + torch.rand(num, device=env.device) * (z_margin[1] - z_margin[0]) + z_margin[0]
+
+    env.sim.data.qpos[env_ids, 2] = z + _env_origin_z(env, env_ids)
+    env.sim.data.qpos[env_ids, 3:7] = quat
+    env.sim.data.qpos[env_ids, 7:] = joints
+    env.sim.data.qvel[env_ids, :] = 0.0
+
+
+class ground_support_gated:
+    """Wraps a POSITIVE reward term (function or class) and zeroes it while any
+    non-foot part touches the floor (contact sensor `sensor_name`, found > 0).
+
+    StandUp goal-state terms (height, upright, leg pose, composite, tracking)
+    paid 71% of the standing rate in a head-tripod (feet + jaw on the floor), so
+    the policy parked there. Gating the PAY (not adding a penalty — the retired
+    head_impact_penalty froze recovery) keeps using the head as a lever while
+    rising free, but makes only feet-only support worth anything. Never wrap a
+    penalty: zeroing a cost while on the floor would reward lying down.
+    Params: `inner_func`, `sensor_name`, plus the inner term's own params.
+    """
+
+    _OWN = ("inner_func", "sensor_name")
+
+    def __init__(self, cfg, env: ManagerBasedRlEnv):
+        from copy import copy
+
+        inner = cfg.params["inner_func"]
+        if isinstance(inner, type):
+            inner_cfg = copy(cfg)
+            inner_cfg.func = inner
+            inner_cfg.params = {k: v for k, v in cfg.params.items() if k not in self._OWN}
+            inner = inner(cfg=inner_cfg, env=env)
+        self.inner = inner
+
+    def reset(self, env_ids=None):
+        if hasattr(self.inner, "reset"):
+            self.inner.reset(env_ids=env_ids)
+
+    def __call__(self, env: ManagerBasedRlEnv, inner_func, sensor_name: str, **params):
+        del inner_func
+        r = self.inner(env, **params)
+        found = env.scene[sensor_name].data.found
+        touching = (found.reshape(found.shape[0], -1) > 0).any(dim=-1)
+        return torch.where(touching, torch.zeros_like(r), r)
+
+
 def randomize_servo_joints_uniform(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
@@ -7745,3 +7866,551 @@ def roulade_lateral_velocity_penalty(
     """Body-frame lateral (y) linear velocity² — keeps the roll straight."""
     asset: Entity = env.scene[asset_cfg.name]
     return torch.nan_to_num(asset.data.root_link_lin_vel_b[:, 1].pow(2), nan=0.0)
+
+
+# =============================================================================
+# Breakdance (toprock) — random dance-move director
+# =============================================================================
+
+DANCE_MOVES = (
+    "bounce", "sway", "rock", "headbang", "spin", "shuffle", "wiggle", "freeze",
+)
+# Mechanical caps of the head command (deltas from HOME), as in the vel env.
+_DANCE_HEAD_CAPS = (1.10, 1.10, 1.40, 0.31)
+
+
+class DanceDirectorCommand(CommandTerm):
+    """Picks a random dance move per env and drives the 3 OBSERVED command slots.
+
+    The director itself is never observed. It must be declared AFTER
+    twist/head_pose/body_pose in cfg.commands: CommandManager computes terms in
+    dict order, so the director overwrites whatever those terms sampled this
+    step. The policy keeps the standard 61D obs layout — it just sees commands
+    that move in time (sinusoids) and tracks them, like a reference.
+
+    Slot semantics while dancing:
+      twist     [vx, vy, wz]                           (shuffle / spin / wiggle)
+      head_pose [neck_pitch, head_pitch, head_yaw, head_roll] deltas from HOME
+      body_pose [x, y, z, roll, pitch, yaw]: only z/roll/pitch are danced and
+                rewarded (dance_body_tracking); x/y/yaw carry tiny static noise
+                so their input neurons stay alive (AGENTS.md dead-weights rule).
+    """
+
+    cfg: "DanceDirectorCommandCfg"
+
+    def __init__(self, cfg: "DanceDirectorCommandCfg", env: ManagerBasedRlEnv):
+        super().__init__(cfg, env)
+        n, d = self.num_envs, self.device
+        self.robot: Entity = env.scene[cfg.asset_name]
+        self.move = torch.zeros(n, dtype=torch.long, device=d)
+        self.t = torch.zeros(n, device=d)
+        self.freq = torch.ones(n, device=d)
+        self.amp = torch.zeros(n, device=d)
+        self.sign = torch.ones(n, device=d)
+        self.freeze_body = torch.zeros(n, 3, device=d)  # z, roll, pitch
+        self.freeze_head = torch.zeros(n, 4, device=d)
+        self.alive_body = torch.zeros(n, 3, device=d)  # x, y, yaw
+        self._out = torch.zeros(n, 13, device=d)
+        w = torch.tensor(cfg.move_weights, dtype=torch.float, device=d)
+        assert len(w) == len(DANCE_MOVES), "move_weights must match DANCE_MOVES"
+        self._move_probs = w / w.sum()
+        self._f_lo = torch.tensor([f[0] for f in cfg.move_freq_hz], device=d)
+        self._f_hi = torch.tensor([f[1] for f in cfg.move_freq_hz], device=d)
+        self._head_caps = torch.tensor(_DANCE_HEAD_CAPS, device=d)
+        self.metrics["trunk_z"] = torch.zeros(n, device=d)
+        self.metrics["move_id"] = torch.zeros(n, device=d)
+
+    @property
+    def command(self) -> torch.Tensor:
+        return self._out
+
+    def amp_scale(self) -> float:
+        step = getattr(self._env, "common_step_counter", 0)
+        scale = self.cfg.amp_stages[0][1]
+        for it, s in self.cfg.amp_stages:
+            if step >= it * self.cfg.steps_per_iter:
+                scale = s
+        return scale
+
+    def _update_metrics(self) -> None:
+        origin_z = self._env.scene.terrain.env_origins[:, 2]
+        z = self.robot.data.root_link_pos_w[:, 2] - origin_z
+        self.metrics["trunk_z"] = torch.nan_to_num(z, nan=0.0)
+        self.metrics["move_id"] = self.move.float()
+
+    def _resample_command(self, env_ids: torch.Tensor) -> None:
+        n = len(env_ids)
+        if n == 0:
+            return
+        d = self.device
+        mv = torch.multinomial(self._move_probs, n, replacement=True)
+        self.move[env_ids] = mv
+        self.t[env_ids] = 0.0
+        u = torch.rand(n, device=d)
+        self.freq[env_ids] = self._f_lo[mv] + (self._f_hi[mv] - self._f_lo[mv]) * u
+        self.amp[env_ids] = torch.empty(n, device=d).uniform_(0.5, 1.0)
+        self.sign[env_ids] = torch.where(torch.rand(n, device=d) < 0.5, -1.0, 1.0)
+        c = self.cfg
+        fb = torch.rand(n, 3, device=d)
+        self.freeze_body[env_ids, 0] = -c.freeze_z * fb[:, 0]
+        self.freeze_body[env_ids, 1:] = c.freeze_tilt * (2.0 * fb[:, 1:] - 1.0)
+        fh = 2.0 * torch.rand(n, 4, device=d) - 1.0
+        self.freeze_head[env_ids] = fh * self._head_caps * c.freeze_head_frac
+        ab = 2.0 * torch.rand(n, 3, device=d) - 1.0
+        ab[:, :2] *= 0.005
+        ab[:, 2] *= 0.05
+        self.alive_body[env_ids] = ab
+        self._write(env_ids)
+
+    def _update_command(self, env_ids: torch.Tensor | None) -> None:
+        if env_ids is None:
+            self.t += self._env.step_dt
+        self._write(env_ids)
+
+    def _write(self, env_ids: torch.Tensor | None) -> None:
+        ids = (
+            torch.arange(self.num_envs, device=self.device)
+            if env_ids is None
+            else env_ids
+        )
+        if len(ids) == 0:
+            return
+        c = self.cfg
+        scale = self.amp_scale()
+        mv = self.move[ids]
+        A = self.amp[ids] * scale
+        ph = 2.0 * math.pi * self.freq[ids] * self.t[ids]
+        s, co = torch.sin(ph), torch.cos(ph)
+        dip = 0.5 * (1.0 - co)  # 0 -> 1 -> 0, for crouch-style bounces
+        out = torch.zeros(len(ids), 13, device=self.device)
+
+        def m(name: str) -> torch.Tensor:
+            return (mv == DANCE_MOVES.index(name)).float()
+
+        bounce, sway, rock = m("bounce"), m("sway"), m("rock")
+        bang, spin, shuffle = m("headbang"), m("spin"), m("shuffle")
+        wiggle, freeze = m("wiggle"), m("freeze")
+        # twist [0:3]
+        out[:, 1] = shuffle * c.shuffle_vy * A * s
+        out[:, 2] = (
+            spin * self.sign[ids] * c.spin_rate * A
+            + wiggle * c.wiggle_wz * A * s
+        )
+        # head [3:7] = neck_pitch, head_pitch, head_yaw, head_roll
+        out[:, 3] = bounce * 0.25 * A * s + bang * c.headbang * A * s
+        out[:, 4] = bang * 0.7 * c.headbang * A * s - rock * 0.3 * A * s
+        out[:, 5] = spin * 0.4 * A * s - wiggle * 0.5 * A * s
+        out[:, 6] = -sway * 0.2 * A * s
+        out[:, 3:7] += freeze.unsqueeze(1) * self.freeze_head[ids] * scale
+        # body [7:13] = x, y, z, roll, pitch, yaw
+        out[:, 9] = -(bounce * c.bounce_depth + bang * 0.3 * c.bounce_depth) * A * dip
+        out[:, 10] = sway * c.sway_roll * A * s
+        out[:, 11] = rock * c.rock_pitch * A * s
+        out[:, 9:12] += freeze.unsqueeze(1) * self.freeze_body[ids] * scale
+        out[:, 7] = self.alive_body[ids, 0]
+        out[:, 8] = self.alive_body[ids, 1]
+        out[:, 12] = self.alive_body[ids, 2]
+        out[:, 3:7] = torch.maximum(
+            torch.minimum(out[:, 3:7], self._head_caps), -self._head_caps
+        )
+        self._out[ids] = out
+
+        cm = self._env.command_manager
+        twist = cm.get_term(c.twist_name)
+        twist.vel_command_b[ids] = out[:, 0:3]
+        twist.vel_command_w[ids] = out[:, 0:3]
+        twist.is_standing_env[ids] = False
+        if hasattr(twist, "is_world_env"):
+            twist.is_world_env[ids] = False
+        cm.get_term(c.head_name)._command[ids] = out[:, 3:7]
+        cm.get_term(c.body_name)._command[ids] = out[:, 7:13]
+
+
+@_dataclass(kw_only=True)
+class DanceDirectorCommandCfg(CommandTermCfg):
+    """Random toprock dance director. Times are seconds, angles radians."""
+
+    asset_name: str = "robot"
+    twist_name: str = "twist"
+    head_name: str = "head_pose"
+    body_name: str = "body_pose"
+    # Relative pick probability per DANCE_MOVES entry.
+    move_weights: tuple[float, ...] = (1.0,) * len(DANCE_MOVES)
+    # (lo, hi) oscillation frequency per move; 0 for constant moves.
+    move_freq_hz: tuple[tuple[float, float], ...] = (
+        (0.8, 1.6),  # bounce
+        (0.5, 1.2),  # sway
+        (0.5, 1.2),  # rock
+        (1.5, 2.5),  # headbang
+        (0.5, 1.0),  # spin (head look-around)
+        (0.4, 0.8),  # shuffle
+        (0.5, 1.0),  # wiggle
+        (0.0, 0.0),  # freeze
+    )
+    # Amplitude curriculum: ((iteration, scale), ...) step function.
+    amp_stages: tuple[tuple[int, float], ...] = ((0, 1.0),)
+    steps_per_iter: int = 24
+    bounce_depth: float = 0.025  # m of crouch at the bottom of a bounce
+    sway_roll: float = 0.15
+    rock_pitch: float = 0.12
+    headbang: float = 0.8
+    spin_rate: float = 1.5  # rad/s (x amp 0.5-1.0); athlete tops out ~1.4 at a 2.0 cmd
+    shuffle_vy: float = 0.25  # m/s
+    wiggle_wz: float = 1.2  # rad/s
+    freeze_z: float = 0.025
+    freeze_tilt: float = 0.12
+    freeze_head_frac: float = 0.6
+
+    def build(self, env: ManagerBasedRlEnv) -> DanceDirectorCommand:
+        return DanceDirectorCommand(self, env)
+
+
+def dance_body_tracking(
+    env: ManagerBasedRlEnv,
+    command_name: str = "body_pose",
+    nominal_height: float = 0.115,
+    z_std: float = 0.01,
+    angle_std: float = 0.1,
+    twist_command_name: str | None = None,
+    stepping_threshold: float = 0.05,
+    stepping_std_scale: float = 1.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Mean Gaussian reward on trunk height, roll and pitch vs the dance command.
+
+    Unlike body_pose_tracking_6d this ignores world x/y/yaw, so spinning and
+    shuffling around the floor costs nothing here (those are twist-tracked).
+    Returns (N,) in [0, 1] — use a POSITIVE weight.
+
+    Stepping moves (spin / shuffle) need a gait, and a gait bobs and sways the
+    trunk. With 1 cm / 0.1 rad stds every step costs more body reward than the
+    twist term pays, so the policy learned to stand still instead of spinning
+    (measured 2026-11-24: 8% of the commanded spin rate). When
+    `twist_command_name` is set, envs whose |vy| or |wz| command exceeds
+    `stepping_threshold` get every std multiplied by `stepping_std_scale`.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    z = asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2]
+    quat = asset.data.root_link_quat_w
+    qw, qx, qy, qz = quat[:, 0], quat[:, 1], quat[:, 2], quat[:, 3]
+    roll = torch.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+    pitch = torch.asin(torch.clamp(2.0 * (qw * qy - qz * qx), -1.0, 1.0))
+    scale = torch.ones_like(z)
+    if twist_command_name is not None and stepping_std_scale != 1.0:
+        tw = env.command_manager.get_command(twist_command_name)
+        stepping = (tw[:, 1].abs() > stepping_threshold) | (
+            tw[:, 2].abs() > stepping_threshold
+        )
+        scale = torch.where(stepping, stepping_std_scale, 1.0)
+    r_z = torch.exp(-(((z - (nominal_height + cmd[:, 2])) / (z_std * scale)) ** 2))
+    r_r = torch.exp(-(((roll - cmd[:, 3]) / (angle_std * scale)) ** 2))
+    r_p = torch.exp(-(((pitch - cmd[:, 4]) / (angle_std * scale)) ** 2))
+    return torch.nan_to_num((r_z + r_r + r_p) / 3.0, nan=0.0)
+
+
+def yaw_rate_tracking_l1(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    cap: float = 1.5,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """-|wz_cmd - wz| (body frame), clipped at `cap`. SELF-NEGATING (<= 0):
+    use a POSITIVE weight.
+
+    The stock track_angular_velocity Gaussian (std sqrt(0.5)) pays ~0.01 at a
+    1.5 rad/s error, so a policy that never turns sees no gradient towards
+    turning — measured 2026-11-24 on breakdance (0%), crazy (~25%) and
+    athlete (dead below 0.6 rad/s). L1 has the same slope at every error.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    err = (cmd[:, 2] - asset.data.root_link_ang_vel_b[:, 2]).abs().clamp(max=cap)
+    return -torch.nan_to_num(err, nan=cap)
+
+
+def dance_body_tracking_l1(
+    env: ManagerBasedRlEnv,
+    command_name: str = "body_pose",
+    nominal_height: float = 0.115,
+    z_scale: float = 0.01,
+    angle_scale: float = 0.1,
+    cap: float = 3.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """-mean(|z err|/z_scale, |roll err|/angle_scale, |pitch err|/angle_scale),
+    each clipped at `cap`. SELF-NEGATING (<= 0): use a POSITIVE weight.
+
+    Companion to dance_body_tracking. Its Gaussians pay ~90% of their maximum to
+    a duck that stands still (only one of z/roll/pitch moves per move, and a
+    small sinusoid sits inside std), so bounce/sway/rock were tracked at ~5-30%
+    of the command (measured 2026-11-26, iter 5500: bounce 0.1 of 1.4 cm, sway
+    0.02 of 0.13 rad). L1 keeps the same slope at every error, as the yaw L1 did
+    for spin (gain 0 -> 1.0).
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    z = asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2]
+    quat = asset.data.root_link_quat_w
+    qw, qx, qy, qz = quat[:, 0], quat[:, 1], quat[:, 2], quat[:, 3]
+    roll = torch.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+    pitch = torch.asin(torch.clamp(2.0 * (qw * qy - qz * qx), -1.0, 1.0))
+    e_z = ((z - (nominal_height + cmd[:, 2])).abs() / z_scale).clamp(max=cap)
+    e_r = ((roll - cmd[:, 3]).abs() / angle_scale).clamp(max=cap)
+    e_p = ((pitch - cmd[:, 4]).abs() / angle_scale).clamp(max=cap)
+    return -torch.nan_to_num((e_z + e_r + e_p) / 3.0, nan=cap)
+
+
+def lin_vel_y_tracking_l1(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    scale: float = 0.25,
+    cap: float = 2.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """-|vy_cmd - vy| / scale (body frame), clipped at `cap`. SELF-NEGATING
+    (<= 0): use a POSITIVE weight.
+
+    The stock track_linear_velocity Gaussian (std sqrt(0.1)) still pays ~80% to a
+    duck that ignores a +-0.25 m/s shuffle, so shuffle never side-stepped
+    (measured 2026-11-26: vy gain 0.00).
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)
+    err = ((cmd[:, 1] - asset.data.root_link_lin_vel_b[:, 1]).abs() / scale).clamp(max=cap)
+    return -torch.nan_to_num(err, nan=cap)
+
+
+# ===========================================================================
+# Athlete (fast walk + hop button) — microduck_athlete_env_cfg.py
+# ===========================================================================
+
+
+class HopCommand(CommandTerm):
+    """Random hop button, written into the OBSERVED body_pose z slot.
+
+    Physics: a 2026-11-22 rail-mounted test (no leg tuck) never left the ground,
+    but a 2026-11-24 CEM search on the FREE robot (groundcontact/allcollisions,
+    BAM M6) found ~130 ms of flight at 7.4 V via crouch -> push -> leg tuck.
+    hop_pop shapes the crouch-and-pop; hop_flight pays the real flight.
+
+    Every resample, with prob `hop_prob`, a hop window of `hop_window_s` opens:
+      - body_pose z slot = `hop_flag` (+0.03, "go up") for the window, else
+        tiny static noise (keeps the slot's input neurons alive);
+      - the twist command is zeroed for the window (stand-hop) and the twist
+        term is set to resample right after it ends.
+    Never hops on the first sample after a reset. Must be declared AFTER
+    twist/body_pose in cfg.commands (CommandManager runs terms in dict order).
+    Deployment: write +0.03 to body_pose z (obs index 57) for ~0.8 s.
+    """
+
+    cfg: "HopCommandCfg"
+
+    def __init__(self, cfg: "HopCommandCfg", env: ManagerBasedRlEnv):
+        super().__init__(cfg, env)
+        n, d = self.num_envs, self.device
+        self.hop_left = torch.zeros(n, device=d)
+        self.z_noise = torch.zeros(n, device=d)
+        # Running maxima within the current hop window (normalized to [0, 1]),
+        # owned by hop_pop: rising pays, holding pays nothing.
+        self.vz_max = torch.zeros(n, device=d)
+        self.z_max = torch.zeros(n, device=d)
+        # Airborne streak + its window max (owned by hop_flight).
+        self.air_t = torch.zeros(n, device=d)
+        self.air_max = torch.zeros(n, device=d)
+        self._out = torch.zeros(n, 1, device=d)
+        # Per-episode metrics (zeroed in place by CommandTerm.reset).
+        self.metrics["hops"] = torch.zeros(n, device=d)
+        self.metrics["peak_vz"] = torch.zeros(n, device=d)  # m/s, best hop this episode
+        self.metrics["peak_dz"] = torch.zeros(n, device=d)  # m above stance
+        self.metrics["peak_flight_s"] = torch.zeros(n, device=d)  # longest flight this episode
+
+    @property
+    def command(self) -> torch.Tensor:
+        return self._out
+
+    @property
+    def active(self) -> torch.Tensor:
+        return self.hop_left > 0.0
+
+    def _update_metrics(self) -> None:
+        pass  # metrics are written by _resample_command / hop_pop
+
+    def _resample_command(self, env_ids: torch.Tensor) -> None:
+        n = len(env_ids)
+        if n == 0:
+            return
+        d, c = self.device, self.cfg
+        self.z_noise[env_ids] = torch.empty(n, device=d).uniform_(-c.z_noise, c.z_noise)
+        fresh = self.command_counter[env_ids] == 0  # reset path
+        self.hop_left[env_ids[fresh]] = 0.0
+        go = (torch.rand(n, device=d) < c.hop_prob) & ~fresh & ~self.active[env_ids]
+        hop_ids = env_ids[go]
+        if len(hop_ids) == 0:
+            return
+        self.hop_left[hop_ids] = c.hop_window_s
+        self.vz_max[hop_ids] = 0.0
+        self.z_max[hop_ids] = 0.0
+        self.air_t[hop_ids] = 0.0
+        self.air_max[hop_ids] = 0.0
+        self.metrics["hops"][hop_ids] += 1.0
+        twist = self._env.command_manager.get_term(c.twist_name)
+        twist.vel_command_b[hop_ids] = 0.0
+        twist.vel_command_w[hop_ids] = 0.0
+        twist.time_left[hop_ids] = c.hop_window_s + self._env.step_dt
+
+    def _update_command(self, env_ids: torch.Tensor | None) -> None:
+        if env_ids is None:
+            self.hop_left = torch.clamp(self.hop_left - self._env.step_dt, min=0.0)
+        self._out[:, 0] = torch.where(
+            self.active, torch.full_like(self.z_noise, self.cfg.hop_flag), self.z_noise
+        )
+        self._env.command_manager.get_term(self.cfg.body_name)._command[:, 2] = self._out[:, 0]
+
+
+@_dataclass(kw_only=True)
+class HopCommandCfg(CommandTermCfg):
+    """Hop button. resampling_time_range = how often a hop MAY start (s)."""
+
+    twist_name: str = "twist"
+    body_name: str = "body_pose"
+    hop_prob: float = 0.4
+    hop_window_s: float = 0.8
+    hop_flag: float = 0.03  # body z command while hopping (BODY_CMD_MAX_Z)
+    z_noise: float = 0.005  # body z command otherwise (as the vel env's range)
+
+    def build(self, env: ManagerBasedRlEnv) -> HopCommand:
+        return HopCommand(self, env)
+
+
+def hop_pop(
+    env: ManagerBasedRlEnv,
+    command_name: str = "hop",
+    nominal_height: float = 0.115,
+    vz_cap: float = 0.5,
+    dz_cap: float = 0.015,
+    vz_share: float = 0.6,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Potential-based hop reward: pays the INCREASE of the window's running max
+    of upward trunk speed (vz/vz_cap) and of rise above stance (dz/dz_cap), both
+    clipped to [0, 1]. At most 1.0 per hop window in total (no jackpot, can't be
+    farmed by holding or by bouncing again). Zero outside hop windows.
+    Returns (N,) >= 0 — use a POSITIVE weight.
+    """
+    term = env.command_manager.get_term(command_name)
+    asset: Entity = env.scene[asset_cfg.name]
+    vz = asset.data.root_link_lin_vel_w[:, 2]
+    dz = asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2] - nominal_height
+    vz = torch.nan_to_num(vz, nan=0.0)
+    dz = torch.nan_to_num(dz, nan=0.0)
+    active = term.active
+    vz_n = torch.clamp(vz / vz_cap, 0.0, 1.0)
+    dz_n = torch.clamp(dz / dz_cap, 0.0, 1.0)
+    new_vz = torch.where(active, torch.maximum(term.vz_max, vz_n), term.vz_max)
+    new_dz = torch.where(active, torch.maximum(term.z_max, dz_n), term.z_max)
+    r = vz_share * (new_vz - term.vz_max) + (1.0 - vz_share) * (new_dz - term.z_max)
+    term.vz_max.copy_(new_vz)
+    term.z_max.copy_(new_dz)
+    peak_vz, peak_dz = term.metrics["peak_vz"], term.metrics["peak_dz"]
+    peak_vz.copy_(torch.where(active, torch.maximum(peak_vz, vz.clamp(min=0.0)), peak_vz))
+    peak_dz.copy_(torch.where(active, torch.maximum(peak_dz, dz.clamp(min=0.0)), peak_dz))
+    return r
+
+
+def hop_flight(
+    env: ManagerBasedRlEnv,
+    command_name: str = "hop",
+    sensor_name: str = "robot_ground_contact",
+    flight_cap_s: float = 0.10,
+    min_upright: float = 0.8,
+) -> torch.Tensor:
+    """Potential-based REAL-jump reward: pays the increase of the hop window's
+    longest airborne streak (no robot part touching the floor while upright),
+    normalized by `flight_cap_s` and clipped to 1 — at most 1.0 per hop window.
+
+    Physics (2026-11-24, CPU MuJoCo + BAM M6 on the groundcontact/allcollisions
+    model, free robot): an optimized open-loop crouch -> push -> leg-tuck gets
+    ~130 ms of flight at 7.4 V. The earlier "can't leave the ground" came from a
+    rail-mounted test without the tuck. Needs a model where every part that can
+    land collides (NOT the feet-only walk model: there the trunk sinks through
+    the floor and that reads as flight). Returns (N,) >= 0 — POSITIVE weight.
+    """
+    term = env.command_manager.get_term(command_name)
+    sensor = env.scene[sensor_name]
+    found = sensor.data.found
+    touching = (found.reshape(found.shape[0], -1) > 0).any(dim=-1)
+    asset: Entity = env.scene["robot"]
+    up = -asset.data.projected_gravity_b[:, 2]
+    # The reset spawn drops the robot ~1 cm onto the floor: 2-3 steps with no
+    # contact (measured). Hop windows never open that early, but guard anyway.
+    settled = env.episode_length_buf > 5
+    airborne = ~touching & (torch.nan_to_num(up, nan=0.0) > min_upright) & settled
+    active = term.active
+    term.air_t.copy_(torch.where(active & airborne, term.air_t + env.step_dt, torch.zeros_like(term.air_t)))
+    air_n = torch.clamp(term.air_t / flight_cap_s, 0.0, 1.0)
+    new_max = torch.where(active, torch.maximum(term.air_max, air_n), term.air_max)
+    r = new_max - term.air_max
+    term.air_max.copy_(new_max)
+    best = term.metrics["peak_flight_s"]
+    best.copy_(torch.maximum(best, term.air_t))
+    return r
+
+
+def nonfoot_ground_contact(
+    env: ManagerBasedRlEnv,
+    sensor_name: str = "nonfoot_ground_contact",
+) -> torch.Tensor:
+    """1.0 while any non-foot part (trunk, hips, upper legs, head) touches the
+    floor, else 0. Cost >= 0 -> NEGATIVE weight. Stops knee/trunk landings."""
+    found = env.scene[sensor_name].data.found
+    return (found.reshape(found.shape[0], -1) > 0).any(dim=-1).float()
+
+
+class hop_gated:
+    """Wraps a reward term (function or class) and zeroes it during hop windows.
+
+    Used on the leg-pose prior and action_rate: both would tax the crouch-and-pop
+    (an attempt tax on a skill that does not exist yet). Params: `inner_func`,
+    `hop_command_name`, plus the inner term's own params.
+    """
+
+    _OWN = ("inner_func", "hop_command_name")
+
+    def __init__(self, cfg, env: ManagerBasedRlEnv):
+        from copy import copy
+
+        inner = cfg.params["inner_func"]
+        if isinstance(inner, type):
+            inner_cfg = copy(cfg)
+            inner_cfg.func = inner
+            inner_cfg.params = {k: v for k, v in cfg.params.items() if k not in self._OWN}
+            inner = inner(cfg=inner_cfg, env=env)
+        self.inner = inner
+
+    def reset(self, env_ids=None):
+        if hasattr(self.inner, "reset"):
+            self.inner.reset(env_ids=env_ids)
+
+    def __call__(self, env: ManagerBasedRlEnv, inner_func, hop_command_name: str = "hop", **params):
+        del inner_func
+        r = self.inner(env, **params)
+        active = env.command_manager.get_term(hop_command_name).active
+        return torch.where(active, torch.zeros_like(r), r)
+
+
+def forward_speed_curriculum(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    command_name: str,
+    stages: list[dict],
+) -> torch.Tensor:
+    """Step-function curriculum on the twist lin_vel_x range (asymmetric:
+    stages give {"step", "lin_vel_x": (lo, hi)}). Returns the current top speed."""
+    del env_ids
+    rng = stages[0]["lin_vel_x"]
+    for s in stages:
+        if env.common_step_counter >= s["step"]:
+            rng = s["lin_vel_x"]
+    env.command_manager.get_term(command_name).cfg.ranges.lin_vel_x = tuple(rng)
+    return torch.tensor(rng[1])

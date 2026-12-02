@@ -93,6 +93,39 @@ SIT_Z = 0.060
 # via the velocity policy holding the robot still at zero command: 115 mm.
 STAND_Z = 0.115
 
+# ── Head-tripod fix (2026-11-28) ──────────────────────────────────────────────
+# 04b_getbackup_fix @12500: 0% recovery from face-down AND face-up, unchanged
+# since @2000. Both ended in a head-tripod (feet + jaw on the floor, static
+# within 0.5 s): face-down at full height with the trunk 34° forward and the
+# neck pinned at -1.57; face-up 6 cm high leaning back 64° on the head. The
+# goal-state terms still paid 71% (face-down) / 40% (face-up) of the standing
+# rate there. Two fixes:
+#  - GATE: goal-state POSITIVE terms pay zero while any non-foot part touches
+#    the floor (only feet-only support is worth anything; rising with the head
+#    as a lever stays free — no penalty, see ground_support_gated in mdp.py).
+#  - TRIPOD SPAWNS: a reverse-curriculum slice reset straight into the two
+#    tripod poses (set_random_tripod_state) so the head-lift last mile gets
+#    on-policy data.
+# OFF since 2026-11-29: we now fine-tune Pollen's alpha_stand checkpoint (option B), which
+# recovers from every pose under the original recipe. The gate made sitting worthless,
+# so 04c learned to dive onto its face from sitting (17 rad/s). Re-enable (head-only)
+# when training from scratch.
+ENABLE_SUPPORT_GATE = False
+ENABLE_TRIPOD_SPAWNS = False
+# Bodies that count as "not a foot" (everything with collision geoms except
+# ankle_left / ankle_right, which carry the feet).
+NONFOOT_BODIES = (
+    r"^(trunk_base|yaw2roll|hip_l|upper_leg_left|leg|neck|neck_pitch|"
+    r"yaw_roll_motion|jaw_soft|bearing_roll|hip_l_2|upper_leg_right|leg_2)$"
+)
+SUPPORT_GATED_TERMS = (
+    "pose_stand_legs", "head_pose_tracking", "height_stand", "height_stand_sharp",
+    "upright_linear", "upright_sharp", "standing_composite", "body_pose_tracking",
+)
+# (iteration, fraction of resets overwritten into a tripod pose). Starts with
+# face-down recovery (600) — before that no tripod exists to escape from.
+TRIPOD_STAGES = ((0, 0.0), (600, 0.10), (1500, 0.20))
+
 # ── Body pose command (reintroduced 2026-07-29) ───────────────────────────────
 # Master toggle. OFF restores the previous env exactly: no body_pose command,
 # zero-padded body_command obs slot (obs stays 61D either way), no tracking
@@ -187,6 +220,17 @@ def make_microduck_standup_env_cfg(
 
     cfg.scene.entities = {"robot": MICRODUCK_STANDUP_ROBOT_CFG}
     cfg.scene.sensors  = (feet_ground_cfg, self_collision_cfg)
+    if ENABLE_SUPPORT_GATE:
+        cfg.scene.sensors = cfg.scene.sensors + (
+            ContactSensorCfg(
+                name="nonfoot_ground_contact",
+                primary=ContactMatch(mode="body", pattern=NONFOOT_BODIES, entity="robot"),
+                secondary=ContactMatch(mode="body", pattern="terrain"),
+                fields=("found",),
+                reduce="netforce",
+                num_slots=1,
+            ),
+        )
     cfg.viewer.body_name = "trunk_base"
 
     cfg.episode_length_s = EPISODE_LENGTH_S
@@ -736,6 +780,13 @@ def make_microduck_standup_env_cfg(
             "standing_z_max":            0.12,
         },
     )
+    if ENABLE_TRIPOD_SPAWNS:
+        # Must come right AFTER set_ground_state: overwrites a fraction of it.
+        cfg.events["set_tripod_state"] = EventTermCfg(
+            func=microduck_mdp.set_random_tripod_state,
+            mode="reset",
+            params={"prob": TRIPOD_STAGES[0][1]},
+        )
 
     if ENABLE_VELOCITY_PUSHES:
         interval = (0.5, 1.0) if play else VELOCITY_PUSH_INTERVAL_S
@@ -1113,6 +1164,26 @@ def make_microduck_standup_env_cfg(
             ],
         },
     )
+
+    if ENABLE_TRIPOD_SPAWNS:
+        cfg.curriculum["tripod_mix"] = CurriculumTermCfg(
+            func=microduck_mdp.event_param_curriculum,
+            params={
+                "event_name": "set_tripod_state",
+                "param_stages": [
+                    {"step": it * 24, "params": {"prob": p}} for it, p in TRIPOD_STAGES
+                ],
+            },
+        )
+    if ENABLE_SUPPORT_GATE:
+        # Last, after every term exists. reward_weight curricula keep working
+        # (they set the weight on the same term cfg).
+        for name in SUPPORT_GATED_TERMS:
+            term = cfg.rewards.get(name)
+            if term is None:
+                continue
+            term.params = {"inner_func": term.func, "sensor_name": "nonfoot_ground_contact", **term.params}
+            term.func = microduck_mdp.ground_support_gated
 
     return cfg
 

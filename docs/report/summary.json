@@ -1,0 +1,47 @@
+{
+  "athlete": {
+    "label": "Walking (Athlete)",
+    "iterations": 3000,
+    "wall_hours": 3.73,
+    "env_steps_millions": 294.9,
+    "final_reward": 110.6,
+    "peak_reward": 121.5,
+    "final_episode_s": 19.3,
+    "final_fall_pct": 7.4,
+    "final_lin_err_mps": 0.181,
+    "final_yaw_err_radps": 0.555,
+    "mean_fps": 25926,
+    "final_action_std": 0.193,
+    "penalties_all_nonpositive": true
+  },
+  "breakdance": {
+    "label": "Dancing (Breakdance)",
+    "iterations": 2500,
+    "wall_hours": 2.38,
+    "env_steps_millions": 245.8,
+    "final_reward": 172.0,
+    "peak_reward": 183.1,
+    "final_episode_s": 19.9,
+    "final_fall_pct": 0.6,
+    "final_lin_err_mps": 0.035,
+    "final_yaw_err_radps": 0.384,
+    "mean_fps": 32193,
+    "final_action_std": 0.143,
+    "penalties_all_nonpositive": true
+  },
+  "crazy": {
+    "label": "Random steps (Crazy)",
+    "iterations": 2000,
+    "wall_hours": 3.3,
+    "env_steps_millions": 196.6,
+    "final_reward": 93.2,
+    "peak_reward": 98.4,
+    "final_episode_s": 18.5,
+    "final_fall_pct": 15.0,
+    "final_lin_err_mps": 0.252,
+    "final_yaw_err_radps": 1.421,
+    "mean_fps": 19264,
+    "final_action_std": 0.349,
+    "penalties_all_nonpositive": true
+  }
+}

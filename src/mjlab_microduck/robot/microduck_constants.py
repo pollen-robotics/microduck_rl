@@ -149,6 +149,26 @@ FULL_COLLISION = CollisionCfg(
     friction={r"^(left|right)_foot_collision$": (1.0,)},
 )
 
+# Floor-contact models (groundcontact / allcollisions): their curated contact
+# geoms (trunk, hips, legs, head shells, jaw...) are UNNAMED class="collision"
+# geoms, so `.*_collision` matches only the feet (and the named servo housings).
+# mjlab 1.3 disabled "other" geoms by NAME, which left the unnamed ones on their
+# XML collision flags; mjlab >= 1.6 disables every unmatched geom OBJECT, so with
+# FULL_COLLISION only the feet touched the floor and the body fell through it
+# (found 2026-11-27: StandUp face-down/face-up 0% recovery, trunk 2.6 cm below
+# the floor). Keep the XML flags for unmatched geoms; visual geoms are already
+# contype=conaffinity=0 in the XML. The walk models stay on FULL_COLLISION
+# (feet-only contact is intended there).
+FLOOR_CONTACT_COLLISION = CollisionCfg(
+    geom_names_expr=FULL_COLLISION.geom_names_expr,
+    contype=FULL_COLLISION.contype,
+    conaffinity=FULL_COLLISION.conaffinity,
+    condim=FULL_COLLISION.condim,
+    priority=FULL_COLLISION.priority,
+    friction=FULL_COLLISION.friction,
+    disable_other_geoms=False,
+)
+
 # -- Old actuator (XML position, MuJoCo built-in PD + friction) --
 # actuators = DelayedActuatorCfg(
     # delay_min_lag=0,
@@ -215,7 +235,7 @@ MICRODUCK_WALK_ROBOT_CFG = EntityCfg(
 MICRODUCK_STANDUP_ROBOT_CFG = EntityCfg(
     spec_fn=get_standup_spec,
     init_state=HOME_FRAME,
-    collisions=(FULL_COLLISION,),
+    collisions=(FLOOR_CONTACT_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(actuators,),
         soft_joint_pos_limit_factor=0.9,
@@ -228,7 +248,7 @@ MICRODUCK_STANDUP_ROBOT_CFG = EntityCfg(
 MICRODUCK_ALLCOLLISIONS_ROBOT_CFG = EntityCfg(
     spec_fn=get_allcollisions_spec,
     init_state=HOME_FRAME,
-    collisions=(FULL_COLLISION,),
+    collisions=(FLOOR_CONTACT_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(actuators,),
         soft_joint_pos_limit_factor=0.9,
@@ -238,7 +258,7 @@ MICRODUCK_ALLCOLLISIONS_ROBOT_CFG = EntityCfg(
 MICRODUCK_GROUND_PICK_ROBOT_CFG = EntityCfg(
     spec_fn=get_ground_pick_spec,
     init_state=HOME_FRAME,
-    collisions=(FULL_COLLISION,),
+    collisions=(FLOOR_CONTACT_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(actuators,),
         soft_joint_pos_limit_factor=0.9,
@@ -255,7 +275,7 @@ MICRODUCK_GROUND_PICK_ROBOT_CFG = EntityCfg(
 MICRODUCK_BACKLASH_ROBOT_CFG = EntityCfg(
     spec_fn=get_backlash_spec,
     init_state=BACKLASH_HOME_FRAME,
-    collisions=(FULL_COLLISION,),
+    collisions=(FLOOR_CONTACT_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(backlash_actuators,),
         soft_joint_pos_limit_factor=0.9,
@@ -277,7 +297,7 @@ MICRODUCK_WALK_BACKLASH_ROBOT_CFG = EntityCfg(
 MICRODUCK_ALLCOLLISIONS_BACKLASH_ROBOT_CFG = EntityCfg(
     spec_fn=get_allcollisions_backlash_spec,
     init_state=BACKLASH_HOME_FRAME,
-    collisions=(FULL_COLLISION,),
+    collisions=(FLOOR_CONTACT_COLLISION,),
     articulation=EntityArticulationInfoCfg(
         actuators=(backlash_actuators,),
         soft_joint_pos_limit_factor=0.9,

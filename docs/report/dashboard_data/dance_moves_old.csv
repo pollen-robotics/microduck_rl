@@ -1,0 +1,9 @@
+move,falls_of_6,yaw_cmd_mean,yaw_gain,yaw_drift
+bounce,0,0,,0.01
+sway,0,0,,0.04
+rock,0,0,,0.02
+headbang,0,0,,0.01
+spin,0,1.67,0.08,
+shuffle,0,0,,0.04
+wiggle,0,0.56,1.06,
+freeze,0,0,,0.01

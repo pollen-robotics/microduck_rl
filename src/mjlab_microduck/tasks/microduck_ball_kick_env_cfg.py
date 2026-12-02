@@ -32,6 +32,7 @@ at the same relative strength.
 """
 
 import math
+from dataclasses import replace
 from copy import deepcopy
 
 # ── Kicking foot: "right" or "left" ───────────────────────────────────────────
@@ -658,4 +659,11 @@ MicroduckBallKickRlCfg = RslRlOnPolicyRunnerCfg(
     save_interval=250,
     num_steps_per_env=24,
     max_iterations=10_000,
+)
+
+# Left-footed twin (2026-11-29): Pollen ships both a right- and a left-footed
+# kick (bundles ball_kick_right / ball_kick_left, same reward cfg). Registered as
+# its own task so both can train/fine-tune side by side without editing KICK_FOOT.
+MicroduckBallKickLeftRlCfg = replace(
+    MicroduckBallKickRlCfg, experiment_name="ball_kick_left", run_name="ball_kick_left"
 )

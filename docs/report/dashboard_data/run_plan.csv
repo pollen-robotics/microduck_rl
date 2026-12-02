@@ -1,0 +1,11 @@
+order,run,skill,algo,ducks,length,job,status
+1,ppo-vel,Walk,PPO,4096,8 h,65293,Running
+2,td3-vel,Walk,FastTD3,4096,8 h,65294,Running
+3,athlete,"Walk, run, jump",PPO,8192,"15,000 it",pack,Queued
+4,crazy,Crazy zoomies,PPO,8192,"15,000 it",pack,Queued
+5,breakdance,Dance,PPO,8192,"15,000 it",pack,Queued
+6,getbackup,Get back up,PPO,4096,"20,000 it",pack,Queued
+7,rollers,Roller skating,PPO,4096,"20,000 it",pack,Queued
+8,sitstand,Sit & stand,PPO,4096,"20,000 it",pack,Queued
+9,grab,Grab,PPO,4096,"20,000 it",pack,Queued
+10,kick,Kick,PPO,4096,"20,000 it",pack,Queued

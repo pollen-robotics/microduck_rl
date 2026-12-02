@@ -1,0 +1,5 @@
+test,battery_v,flight_ms,trunk_rise_cm,fell
+"Rail-mounted, no leg tuck (2026-11-22)",7.4,0,0.9,no
+Feet-only model (false positive: trunk sank through floor),8.2,160,0.0,yes
+"Full collisions, upright only",8.2,120,0.4,no
+"Full collisions, upright only",7.4,130,1.3,no

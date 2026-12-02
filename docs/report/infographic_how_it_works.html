@@ -1,0 +1,179 @@
+<!doctype html><html data-theme="light"><head><meta charset="utf-8">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+:root {
+  --bg:#f7f8f6; --ink:#1d2420; --ink2:#55605a; --line:#c9cfca; --card:#ffffff;
+  --design:#e7edf3; --task:#efeadf; --train:#e6efe6; --deploy:#f3ebe3;
+  --accent:#c2570c; --blue:#2a78d6; --green:#1a9a6a;
+  --display:"Space Grotesk","Segoe UI",sans-serif; --body:"Inter","Segoe UI",sans-serif;
+}
+* { box-sizing:border-box; }
+html,body { margin:0; background:var(--bg); color:var(--ink); font-family:var(--body); }
+.page { width:1600px; padding:44px 52px 36px; display:grid; gap:26px; }
+h1 { font-family:var(--display); font-size:44px; line-height:1.05; margin:0; letter-spacing:-0.5px; }
+.sub { color:var(--ink2); font-size:19px; margin-top:8px; }
+.label { font-family:var(--display); font-weight:700; font-size:15px; letter-spacing:1.6px; text-transform:uppercase; color:var(--ink2); margin-bottom:12px; }
+/* row 1: pipeline */
+.pipe { display:grid; grid-template-columns:1fr 34px 1fr 34px 1.15fr 34px 1fr; align-items:stretch; }
+.card { border-radius:14px; padding:20px 22px 18px; display:flex; flex-direction:column; gap:10px; }
+.card h3 { font-family:var(--display); font-size:23px; margin:0; display:flex; gap:10px; align-items:baseline; }
+.num { font-family:var(--display); font-size:15px; font-weight:700; color:#fff; background:var(--ink); border-radius:50%; width:28px; height:28px; display:inline-flex; align-items:center; justify-content:center; flex:none; transform:translateY(-3px); }
+.card ul { margin:0; padding-left:18px; font-size:15.5px; line-height:1.45; color:#2e3833; }
+.card li { margin-bottom:3px; }
+.chip { margin-top:auto; align-self:flex-start; font-size:13.5px; font-weight:600; background:rgba(255,255,255,.75); border:1px solid var(--line); border-radius:999px; padding:5px 12px; color:var(--ink); }
+.arrow { display:flex; align-items:center; justify-content:center; color:var(--ink2); font-size:30px; }
+.d { background:var(--design); } .t { background:var(--task); } .p { background:var(--train); } .x { background:var(--deploy); }
+.loop { display:grid; grid-template-columns:repeat(4,1fr); gap:6px; margin-top:2px; }
+.loop div { background:#fff; border-radius:8px; padding:7px 6px; text-align:center; font-size:13px; line-height:1.25; color:var(--ink2); border:1px solid #d5dfd5; }
+.loop b { display:block; color:var(--ink); font-size:14px; font-family:var(--display); }
+/* row 2: control step */
+.band { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:20px 24px 22px; }
+.flow { display:flex; align-items:stretch; gap:0; }
+.node { flex:1; border-radius:12px; padding:14px 14px 12px; background:#f3f5f3; text-align:center; }
+.node b { display:block; font-family:var(--display); font-size:19px; margin-bottom:5px; }
+.node span { font-size:14px; color:var(--ink2); line-height:1.4; display:block; }
+.node.pol { background:var(--train); flex:1.25; }
+.node.srv { background:var(--design); }
+.node.cmd { background:var(--task); }
+.fa { width:40px; display:flex; align-items:center; justify-content:center; color:var(--ink2); font-size:24px; }
+.back { margin-top:12px; font-size:14.5px; color:var(--accent); text-align:center; font-weight:500; }
+/* row 3: emergence */
+.emerge { display:grid; grid-template-columns:1fr 1fr 1fr; gap:22px; }
+.panel { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:18px 20px 16px; display:flex; flex-direction:column; gap:8px; }
+.panel h4 { font-family:var(--display); font-size:21px; margin:0; }
+.panel p { margin:0; font-size:15px; line-height:1.45; color:#2e3833; }
+.stat { font-family:var(--display); font-size:30px; font-weight:700; color:var(--ink); }
+.stat small { font-size:14px; font-weight:500; color:var(--ink2); font-family:var(--body); margin-left:6px; }
+.cap { font-size:13px; color:var(--ink2); }
+svg text { font-family:var(--body); font-size:11.5px; fill:var(--ink2); }
+.push { width:100%; border-collapse:collapse; font-size:14.5px; }
+.push td { padding:6px 4px; border-top:1px solid #e3e6e3; }
+.ok { color:var(--green); font-weight:600; }
+.foot { display:flex; justify-content:center; gap:14px; flex-wrap:wrap; }
+.foot div { background:var(--ink); color:#fff; border-radius:999px; padding:9px 20px; font-size:16px; }
+.foot div b { color:#ffd2b0; font-weight:600; }
+.src { text-align:center; font-size:12.5px; color:var(--ink2); }
+</style></head><body><div class="page">
+
+<div>
+  <h1>How the Microduck learns to move</h1>
+  <div class="sub">From a CAD model to a policy that walks, balances and dances: nobody programs the gait, it is learned.</div>
+</div>
+
+<div>
+  <div class="label">The pipeline</div>
+  <div class="pipe">
+    <div class="card d">
+      <h3><span class="num">1</span>Digital twin</h3>
+      <ul>
+        <li><b>Body:</b> Onshape CAD → MJCF (links, masses, 14 joints, sensor points)</li>
+        <li><b>Servos:</b> BAM model of the XL330: voltage limits, gearbox friction</li>
+        <li><b>Sensors:</b> IMU and encoders with noise, delay, mounting error</li>
+        <li><b>Variation:</b> masses, friction, battery randomized per robot</li>
+      </ul>
+      <div class="chip">0.74 kg · 25 cm · 14 × XL330</div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="card t">
+      <h3><span class="num">2</span>Task</h3>
+      <ul>
+        <li><b>Commands:</b> speed, turn, head and body pose</li>
+        <li><b>Rewards:</b> match speed, stay upright, real steps, no slipping, smooth</li>
+        <li><b>Episode ends:</b> fall (&gt;70° tilt) or 20 s</li>
+        <li><b>Curriculum:</b> harder over time</li>
+      </ul>
+      <div class="chip">Says what is good, never how to move</div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="card p">
+      <h3><span class="num">3</span>PPO training</h3>
+      <div class="loop">
+        <div><b>Try</b>4096 ducks act 24 steps</div>
+        <div><b>Judge</b>critic: better than expected?</div>
+        <div><b>Improve</b>small nudge, ≤20% per update</div>
+        <div><b>Repeat</b>2000–3000 times</div>
+      </div>
+      <ul>
+        <li>Actor = the policy · critic = the coach (training only)</li>
+        <li>Exploration noise shrinks as it gets confident</li>
+      </ul>
+      <div class="chip">≈200–300 M simulated steps · 2.4–3.7 h on one laptop GPU</div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="card x">
+      <h3><span class="num">4</span>Deploy</h3>
+      <ul>
+        <li>Export the actor to <b>ONNX</b> (normalizer inside)</li>
+        <li>Rehearse in CPU MuJoCo with the same servo model</li>
+        <li>Run on the robot in a 50 Hz loop</li>
+        <li>Policies are swappable: same inputs and outputs</li>
+      </ul>
+      <div class="chip">61 numbers in → 14 numbers out</div>
+    </div>
+  </div>
+</div>
+
+<div class="band">
+  <div class="label">One control step, every 20 ms</div>
+  <div class="flow">
+    <div class="node cmd"><b>Command</b><span>joystick: forward speed, sideways, turn, head, body (13)</span></div>
+    <div class="fa">+</div>
+    <div class="node srv"><b>Sensors</b><span>IMU tilt and rotation (6) · joint angles and speeds (28) · last action (14)</span></div>
+    <div class="fa">→</div>
+    <div class="node"><b>61 numbers</b><span>the policy's whole view of the world</span></div>
+    <div class="fa">→</div>
+    <div class="node pol"><b>Policy network</b><span>512 → 256 → 128 neurons, learned by PPO</span></div>
+    <div class="fa">→</div>
+    <div class="node"><b>14 joint targets</b><span>home pose + offsets, in radians</span></div>
+    <div class="fa">→</div>
+    <div class="node srv"><b>14 servos</b><span>XL330 position control; the body moves</span></div>
+  </div>
+  <div class="back">↺ 20 ms later the sensors are read again. There is no stored plan: chaining these steps 50 times a second is the motion.</div>
+</div>
+
+<div>
+  <div class="label">What emerges (nobody programs it)</div>
+  <div class="emerge">
+    <div class="panel">
+      <h4>Standing</h4>
+      <svg width="100%" height="120" viewBox="0 0 300 104" preserveAspectRatio="none" role="img" aria-label="Knee targets while standing stay flat">
+        <line x1="4" x2="296" y1="39.1" y2="39.1" stroke="#dfe3df" stroke-dasharray="3 3"/>
+        <polyline points="4.0,45.9 10.0,45.9 15.9,45.9 21.9,45.9 27.8,45.9 33.8,45.9 39.8,45.9 45.7,45.9 51.7,45.9 57.6,45.9 63.6,45.9 69.6,45.9 75.5,45.9 81.5,45.9 87.4,45.9 93.4,45.9 99.3,45.9 105.3,45.9 111.3,46.0 117.2,45.8 123.2,45.9 129.1,45.9 135.1,45.9 141.1,45.9 147.0,45.9 153.0,45.9 158.9,45.9 164.9,46.0 170.9,45.9 176.8,45.9 182.8,46.0 188.7,45.9 194.7,45.9 200.7,46.0 206.6,45.9 212.6,45.8 218.5,45.9 224.5,45.9 230.4,45.9 236.4,45.9 242.4,45.9 248.3,45.9 254.3,45.8 260.2,45.9 266.2,45.8 272.2,45.9 278.1,45.9 284.1,45.8 290.0,45.9 296.0,45.9" fill="none" stroke="var(--blue)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+        <polyline points="4.0,45.3 10.0,45.2 15.9,45.2 21.9,45.2 27.8,45.2 33.8,45.2 39.8,45.2 45.7,45.2 51.7,45.2 57.6,45.2 63.6,45.2 69.6,45.2 75.5,45.2 81.5,45.2 87.4,45.2 93.4,45.2 99.3,45.2 105.3,45.2 111.3,45.2 117.2,45.3 123.2,45.2 129.1,45.2 135.1,45.2 141.1,45.2 147.0,45.2 153.0,45.2 158.9,45.2 164.9,45.2 170.9,45.2 176.8,45.2 182.8,45.2 188.7,45.2 194.7,45.2 200.7,45.2 206.6,45.2 212.6,45.2 218.5,45.2 224.5,45.2 230.4,45.2 236.4,45.2 242.4,45.2 248.3,45.2 254.3,45.2 260.2,45.2 266.2,45.2 272.2,45.2 278.1,45.2 284.1,45.2 290.0,45.2 296.0,45.2" fill="none" stroke="var(--accent)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+        
+      </svg>
+      <div class="cap">Knee targets over 1 s · left (blue), right (orange, mirrored) · command 0</div>
+      <div class="stat">0.2°<small>max change in 1 s</small></div>
+      <p>Command 0: the 14 targets hold the home pose with tiny balance corrections.</p>
+    </div>
+    <div class="panel">
+      <h4>Walking</h4>
+      <svg width="100%" height="120" viewBox="0 0 300 104" preserveAspectRatio="none" role="img" aria-label="Knee targets while walking swing in alternating rhythm">
+        <line x1="4" x2="296" y1="39.1" y2="39.1" stroke="#dfe3df" stroke-dasharray="3 3"/>
+        <polyline points="4.0,75.1 10.0,67.9 15.9,57.4 21.9,37.3 27.8,17.8 33.8,14.1 39.8,11.2 45.7,13.3 51.7,20.8 57.6,32.2 63.6,44.3 69.6,55.0 75.5,62.5 81.5,65.5 87.4,71.9 93.4,65.1 99.3,71.9 105.3,70.7 111.3,72.9 117.2,72.8 123.2,74.2 129.1,68.0 135.1,57.8 141.1,38.1 147.0,20.0 153.0,14.9 158.9,13.8 164.9,15.6 170.9,20.5 176.8,29.6 182.8,40.6 188.7,52.0 194.7,60.9 200.7,65.0 206.6,73.0 212.6,73.9 218.5,72.9 224.5,75.3 230.4,74.4 236.4,77.1 242.4,75.5 248.3,70.2 254.3,59.2 260.2,40.0 266.2,19.6 272.2,13.1 278.1,10.0 284.1,12.1 290.0,21.2 296.0,33.8" fill="none" stroke="var(--blue)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+        <polyline points="4.0,44.1 10.0,57.6 15.9,69.0 21.9,72.4 27.8,70.3 33.8,64.4 39.8,67.7 45.7,71.6 51.7,71.0 57.6,70.2 63.6,66.6 69.6,59.5 75.5,45.2 81.5,25.8 87.4,15.4 93.4,14.9 99.3,12.1 105.3,19.4 111.3,25.3 117.2,32.5 123.2,42.0 129.1,56.5 135.1,66.5 141.1,68.6 147.0,68.5 153.0,63.6 158.9,66.1 164.9,69.5 170.9,70.1 176.8,70.8 182.8,70.0 188.7,64.5 194.7,53.0 200.7,33.2 206.6,14.9 212.6,13.6 218.5,10.4 224.5,16.7 230.4,25.2 236.4,32.1 242.4,42.4 248.3,57.1 254.3,70.0 260.2,75.5 266.2,70.8 272.2,66.8 278.1,67.9 284.1,72.5 290.0,70.5 296.0,70.1" fill="none" stroke="var(--accent)" stroke-width="2.2" vector-effect="non-scaling-stroke"/>
+        
+      </svg>
+      <div class="cap">Knee targets over 1 s · left (blue), right (orange, mirrored) · 0.3 m/s</div>
+      <div class="stat">≈0.4 s<small>per cycle · 95 % on one foot</small></div>
+      <p>Speed reward + foot-timing reward + balance → an alternating rhythm PPO found by itself.</p>
+    </div>
+    <div class="panel">
+      <h4>Balance</h4>
+      <table class="push">
+        <tr><td>Shove 0.2 m/s</td><td>absorbs it in place</td><td class="ok">upright</td></tr>
+        <tr><td>Shove 0.4 m/s</td><td>takes steps on its own</td><td class="ok">upright</td></tr>
+        <tr><td>Walking</td><td>falls forward, catches itself</td><td class="ok">dynamic</td></tr>
+      </table>
+      <p>No centre-of-gravity formula: from IMU tilt, tipping speed and leg angles it learned when a step is needed, because falls ended episodes during training.</p>
+    </div>
+  </div>
+</div>
+
+<div class="foot">
+  <div><b>Rewards</b> define the goal</div>
+  <div><b>Physics</b> decides what is possible</div>
+  <div><b>PPO</b> finds how</div>
+</div>
+<div class="src">Measured in simulation with the trained walking policy (Mjlab-Athlete-Flat-MicroDuck) on the BAM XL330 servo model. Not yet validated on hardware.</div>
+</div></body></html>
