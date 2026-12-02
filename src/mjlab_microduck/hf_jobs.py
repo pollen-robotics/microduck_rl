@@ -333,6 +333,9 @@ def submit(argv: list[str]) -> int:
     # Servo-model opt-out (robot/microduck_constants.py): all-plastic gears.
     if os.environ.get("MICRODUCK_PLASTIC_GEARS"):
         env["MICRODUCK_PLASTIC_GEARS"] = os.environ["MICRODUCK_PLASTIC_GEARS"]
+    # Mouth control experiments (tasks/mdp.py add_mouth_command).
+    if os.environ.get("MICRODUCK_MOUTH_FROZEN"):
+        env["MICRODUCK_MOUTH_FROZEN"] = os.environ["MICRODUCK_MOUTH_FROZEN"]
     secrets: dict[str, str] = {"HF_TOKEN": token}
 
     # Forward wandb credentials (env var, then ~/.netrc)

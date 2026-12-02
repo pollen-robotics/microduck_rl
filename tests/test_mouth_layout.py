@@ -126,3 +126,15 @@ def test_symmetry_tables_mirror_the_65d_layout():
         assert sym._OBS_PERM[m] == m and sym._OBS_SIGN[m] == 1.0  # mouth is sagittal
     assert sym._OBS_PERM[64] == 64 and sym._OBS_SIGN[64] == 1.0
     assert sym._JOINT_PERM[layout.LEFT_LEG[0]] == layout.RIGHT_LEG[0]
+
+
+def test_mouth_frozen_switch_pins_the_command_at_home():
+    import subprocess, sys, os
+    probe = ("import mjlab_microduck.tasks\n"
+             "from mjlab_microduck.tasks.microduck_velstand_env_cfg import make_microduck_velstand_env_cfg\n"
+             "c = make_microduck_velstand_env_cfg().commands['mouth']\n"
+             "print('RES', c.ranges, c.zero_command_prob)\n")
+    env = {**os.environ, "MICRODUCK_MOUTH_FROZEN": "1"}
+    out = subprocess.run([sys.executable, "-c", probe], env=env, capture_output=True, text=True, check=True).stdout
+    line = [l for l in out.splitlines() if l.startswith("RES")][-1]
+    assert line == "RES ((0.0, 0.0),) 1.0"

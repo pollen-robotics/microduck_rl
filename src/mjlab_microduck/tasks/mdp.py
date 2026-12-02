@@ -5669,6 +5669,10 @@ def head_pose_tracking(
 
 MOUTH_CMD_RESAMPLE_S = (0.1, 2.0)  # syllable-fast changes as well as held open/closed
 MOUTH_ZERO_PROB = 0.2              # exact HOME (daemon default) — the idle state
+# Control experiments: MICRODUCK_MOUTH_FROZEN=1 pins the mouth command at HOME (the obs
+# slot stays, so the 65-D layout and checkpoints are unchanged; the tracking reward then
+# just holds the mouth at HOME). Isolates "training the mouth" from everything else.
+MOUTH_FROZEN_ENV = "MICRODUCK_MOUTH_FROZEN"
 
 
 def mouth_tracking(
@@ -5704,11 +5708,15 @@ def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15) -> Non
     from mjlab.managers import ObservationTermCfg
     from mjlab.envs.mdp import generated_commands
 
+    frozen = os.environ.get(MOUTH_FROZEN_ENV, "") not in ("", "0")
     cfg.commands["mouth"] = UniformPoseCommandCfg(
         resampling_time_range=MOUTH_CMD_RESAMPLE_S,
-        ranges=((_layout.MOUTH_CLOSED - _layout.MOUTH_HOME, _layout.MOUTH_OPEN - _layout.MOUTH_HOME),),
-        zero_command_prob=MOUTH_ZERO_PROB,
+        ranges=((0.0, 0.0),) if frozen else
+               ((_layout.MOUTH_CLOSED - _layout.MOUTH_HOME, _layout.MOUTH_OPEN - _layout.MOUTH_HOME),),
+        zero_command_prob=1.0 if frozen else MOUTH_ZERO_PROB,
     )
+    if frozen:
+        print(f"[mdp] {MOUTH_FROZEN_ENV}=1: mouth command pinned at HOME (control experiment)")
     for group in ("actor", "critic"):
         if group in cfg.observations:
             cfg.observations[group].terms["mouth_command"] = ObservationTermCfg(
