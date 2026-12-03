@@ -98,19 +98,20 @@ SIT_PROB         = 0.5
 # If the robot or keyframe changes, RE-RUN THE SWEEP — verify tilt, not z.
 # Keep in sync with microduck_sit_env_cfg.SITTING_TARGET_OVERRIDES and
 # microduck_standup_env_cfg.SITTING_JOINT_OVERRIDES.
-SITTING_TARGET_OVERRIDES = {
-    1:   0.0,      # left  hip_roll   (HOME -0.0873)
-    2:  -0.4079,   # left  hip_pitch  (HOME -0.4579; +0.05 = slight fwd lean)
-    3:   1.35,     # left  knee       (HOME -0.0049)
-    4:   0.0,      # left  ankle      (HOME +0.4530)
-    # neck/head intentionally omitted → steered by the head_pose command.
-    10:  0.0,      # right hip_roll   (HOME +0.0873)
-    11:  0.4079,   # right hip_pitch  (HOME +0.4579)
-    12: -1.35,     # right knee       (HOME +0.0049)
-    13:  0.0,      # right ankle      (HOME -0.4530)
-}
-
 from mjlab_microduck import layout as _layout
+
+SITTING_TARGET_OVERRIDES = _layout.by_name({
+    "left_hip_roll":    0.0,      # HOME -0.0873
+    "left_hip_pitch":  -0.4079,   # HOME -0.4579; +0.05 = slight fwd lean
+    "left_knee":        1.35,     # HOME -0.0049
+    "left_ankle":       0.0,      # HOME +0.4530
+    # neck/head intentionally omitted → steered by the head_pose command.
+    "right_hip_roll":   0.0,      # HOME +0.0873
+    "right_hip_pitch":  0.4079,   # HOME +0.4579
+    "right_knee":      -1.35,     # HOME +0.0049
+    "right_ankle":      0.0,      # HOME -0.4530
+})
+
 _LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
 _NECK_JOINTS = list(_layout.NECK)
 

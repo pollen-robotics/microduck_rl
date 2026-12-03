@@ -166,3 +166,33 @@ def test_mouth_tracking_has_a_fine_component():
     cfg = load_env_cfg("Mjlab-VelStand-Flat-MicroDuck")
     p = cfg.rewards["mouth_tracking"].params
     assert p["std"] == 0.15 and p["fine_std"] == pytest.approx(0.035)
+
+
+def _joint_tables():
+    from mjlab_microduck.tasks import microduck_roulade_env_cfg as ro
+    from mjlab_microduck.tasks import microduck_sitstand_env_cfg as ss
+    from mjlab_microduck.tasks import microduck_standup_env_cfg as su
+    from mjlab_microduck.tasks import microduck_velstand_env_cfg as vs
+    return {"sitstand SITTING_TARGET_OVERRIDES": ss.SITTING_TARGET_OVERRIDES,
+            "standup SITTING_JOINT_OVERRIDES": su.SITTING_JOINT_OVERRIDES,
+            "velstand SIT_JOINT_OVERRIDES": vs.SIT_JOINT_OVERRIDES,
+            "roulade TUCK_OVERRIDES": ro.TUCK_OVERRIDES}
+
+
+@pytest.mark.parametrize("name", list(_joint_tables()))
+def test_joint_tables_mirror_left_and_right(name):
+    """Every per-joint pose table names the same leg joints on both sides with mirrored values
+    (HOME has mirrored signs). A raw index shifted by the mouth (2026-12: sitstand, standup and
+    roulade put the right leg's targets one joint off) breaks the mirror."""
+    table = {layout.JOINT_NAMES[i]: v for i, v in _joint_tables()[name].items()}
+    assert "mouth" not in table
+    left = {k.removeprefix("left_"): v for k, v in table.items() if k.startswith("left_")}
+    right = {k.removeprefix("right_"): v for k, v in table.items() if k.startswith("right_")}
+    assert left.keys() == right.keys(), (name, table)
+    for joint, v in left.items():
+        assert right[joint] == pytest.approx(-v), (name, joint)
+
+
+def test_the_sit_tables_agree():
+    t = _joint_tables()
+    assert t["sitstand SITTING_TARGET_OVERRIDES"] == t["standup SITTING_JOINT_OVERRIDES"] == t["velstand SIT_JOINT_OVERRIDES"]

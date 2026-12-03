@@ -58,6 +58,12 @@ MOUTH_HOME = 0.0
 # same width (joint order, mouth range or home, a zero-padded slot put to use).
 LAYOUT_NAME = "mouth-v1"
 
+def by_name(table: dict[str, float]) -> dict[int, float]:
+    """A per-joint table keyed by joint NAME -> keyed by servo index. Write joint tables by name:
+    raw indices silently shifted the right leg when the mouth joined the layout (2026-12)."""
+    return {_IDX[name]: value for name, value in table.items()}
+
+
 # Command block, in obs order.
 COMMAND_DIMS = (("twist", 3), ("head_pose", 4), ("body_pose", 6), ("mouth", 1))
 

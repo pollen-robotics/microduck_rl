@@ -96,18 +96,20 @@ MIDROLL_OMEGA_RANGE = (0.0, 3.0)   # rad/s forward momentum at spawn
 # reset) + CHIN TUCK (run-5: neck_pitch −1 / head_pitch +1 puts the flat head
 # top squarely on the floor — measured axis_z −0.99 vs +0.6 for the passive
 # face-plant; the head-top latch requires this, so mid-roll spawns must
-# demonstrate the tucked configuration). Servo-index keyed; mid-roll spawns
-# lerp HOME→tuck by a per-env factor.
-TUCK_OVERRIDES = {
-    2:  -1.15,  # left  hip_pitch
-    3:   1.25,  # left  knee
-    4:   1.05,  # left  ankle
-    5:  -1.0,   # neck_pitch  (chin tuck)
-    6:   1.0,   # head_pitch  (chin tuck)
-    11:  1.15,  # right hip_pitch
-    12: -1.25,  # right knee
-    13: -1.05,  # right ankle
-}
+# demonstrate the tucked configuration). Keyed by joint name (layout.by_name);
+# mid-roll spawns lerp HOME→tuck by a per-env factor.
+from mjlab_microduck import layout as _layout
+
+TUCK_OVERRIDES = _layout.by_name({
+    "left_hip_pitch":  -1.15,
+    "left_knee":        1.25,
+    "left_ankle":       1.05,
+    "neck_pitch":      -1.0,   # chin tuck
+    "head_pitch":       1.0,   # chin tuck
+    "right_hip_pitch":  1.15,
+    "right_knee":      -1.25,
+    "right_ankle":     -1.05,
+})
 
 # Rotation thresholds (rad) for the state-based gates.
 LANDING_GATE_LO = math.radians(260.0)
@@ -115,7 +117,6 @@ LANDING_GATE_HI = math.radians(330.0)
 RISE_GATE_LO    = math.radians(180.0)
 RISE_GATE_HI    = math.radians(260.0)
 
-from mjlab_microduck import layout as _layout
 _LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
 _NECK_JOINTS = list(_layout.NECK)
 

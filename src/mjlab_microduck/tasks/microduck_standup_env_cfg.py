@@ -63,22 +63,21 @@ EPISODE_LENGTH_S = 6.0
 # ankles 0). Keep the two in sync: this reset IS the sit→stand hand-off.
 # Neck/head intentionally omitted → reset stays at HOME so the standup policy
 # starts from exactly where the sit policy converges.
-# Articulation joint indices under mjlab 1.3.0 + canonical BAM. The passive jaw
-# joints are NO LONGER part of the articulation (excluded from qpos), so the
-# layout is the clean 14-joint order: 0-4 left leg, 5-8 neck/head, 9-13 right leg.
-# (Previously passive_1/passive_2 sat at 9,10 and shifted the right leg to 11-15.)
-SITTING_JOINT_OVERRIDES = {
-    1:   0.0,      # left  hip_roll   (HOME -0.0873)
-    2:  -0.4079,   # left  hip_pitch  (HOME -0.4579; +0.05 = slight fwd lean)
-    3:   1.35,     # left  knee       (HOME -0.0049)
-    4:   0.0,      # left  ankle      (HOME +0.4530)
-    10:  0.0,      # right hip_roll   (HOME +0.0873)
-    11:  0.4079,   # right hip_pitch  (HOME +0.4579)
-    12: -1.35,     # right knee       (HOME +0.0049)
-    13:  0.0,      # right ankle      (HOME -0.4530)
-}
-
+# Keyed by joint name (layout.by_name → servo index): raw indices broke twice, when the
+# passive jaw joints left the articulation and when the mouth joined it (2026-12).
 from mjlab_microduck import layout as _layout
+
+SITTING_JOINT_OVERRIDES = _layout.by_name({
+    "left_hip_roll":    0.0,      # HOME -0.0873
+    "left_hip_pitch":  -0.4079,   # HOME -0.4579; +0.05 = slight fwd lean
+    "left_knee":        1.35,     # HOME -0.0049
+    "left_ankle":       0.0,      # HOME +0.4530
+    "right_hip_roll":   0.0,      # HOME +0.0873
+    "right_hip_pitch":  0.4079,   # HOME +0.4579
+    "right_knee":      -1.35,     # HOME +0.0049
+    "right_ankle":      0.0,      # HOME -0.4530
+})
+
 _LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
 _NECK_JOINTS = list(_layout.NECK)
 
