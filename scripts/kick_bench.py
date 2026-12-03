@@ -42,7 +42,7 @@ from mjlab_microduck.tasks import mdp as m  # noqa: E402
 from mjlab_microduck.tasks.microduck_ball_kick_env_cfg import make_microduck_ball_kick_env_cfg  # noqa: E402
 
 
-def build_env(foot, num_envs, device, seed, render_mode=None):
+def build_env(foot, num_envs, device, seed, render_mode=None, viewer=None):
     cfg = make_microduck_ball_kick_env_cfg(play=False, kick_foot=foot)
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
@@ -55,6 +55,8 @@ def build_env(foot, num_envs, device, seed, render_mode=None):
         cfg.curriculum.pop(k)
     for c in cfg.commands.values():
         c.resampling_time_range = (1e6, 1e6)
+    for k, v in (viewer or {}).items():  # offscreen camera (scripts/render_policy.py)
+        setattr(cfg.viewer, k, v)
     env = ManagerBasedRlEnv(cfg=cfg, device=device, render_mode=render_mode)
     env.common_step_counter = 10**9  # every DR-range curriculum at its final stage
     return env
