@@ -371,3 +371,11 @@ def test_the_cli_refuses_a_missing_video(tmp_path):
             repo="someone/microduck-bow", kind="episodic", onnx=str(policy),
             duration_s=4.0, video=str(tmp_path / "nope.mp4"), dry_run=True,
         ))
+
+
+def test_a_one_shot_for_a_slot_is_loaded_into_it():
+    ep = m.build_manifest(name="kick_right_prod", kind="episodic", description="Kicks.", duration_s=0.5,
+                          slot="kick_right")
+    run = m.install_commands(ep, "pollen-robotics/kick_right_prod")
+    assert run.splitlines() == ["sudo robotctl policy load kick_right pollen-robotics/kick_right_prod",
+                                "robotctl robot do kick_right"]

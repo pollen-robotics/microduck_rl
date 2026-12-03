@@ -360,10 +360,15 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
 def install_commands(manifest: dict[str, Any], repo_id: str) -> str:
     """The `robotctl` lines that put this policy on a robot — one story per shape.
 
-    Episodic: a skill, length from the manifest. Perpetual with `unwind_s`: a held pose the owner
+    Episodic for a built-in slot: loaded into that slot. Other episodic: a skill, length from the manifest. Perpetual with `unwind_s`: a held pose the owner
     runs as a skill with `--hold`. Perpetual without: a gait, loaded into a slot.
     """
     name = manifest["name"]
+    slot = manifest.get("slot")
+    if manifest["kind"] == "episodic" and slot:
+        # A one-shot made for a built-in slot (kick_left, kick_right, roulade, ground_pick):
+        # replace what that slot runs, so the app's button and `robot do <slot>` use it.
+        return f"sudo robotctl policy load {slot} {repo_id}\nrobotctl robot do {slot}"
     if manifest["kind"] == "episodic":
         return f"sudo robotctl policy add {name} {repo_id}\nrobotctl robot do {name}"
     if manifest.get("unwind_s") is not None:
