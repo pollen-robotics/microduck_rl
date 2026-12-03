@@ -89,7 +89,8 @@ BALL_POS_NOISE_XY = 0.015
 
 # Target kick speed (m/s). History: linear reward capped at 5 m/s (kicked far
 # too hard) → target 1.0 (the 2026-09 deployed kicks: ball peak 1.35 m/s, ~5 m
-# roll, bang-bang legs) → 0.5 (2026-12, K-1: "they don't need to kick that hard").
+# roll, bang-bang legs) → 0.5 (2026-12, K-1: "they don't need to kick that hard";
+# measured 0.6 m/s / 2.3 m — "a little too soft" on the DVT) → 0.8 (K-2, aiming at 0.9).
 #
 # Why the ball overshoots the target: the capped reward pays every step the ball
 # rolls at ≥ target, and the 15 g ball decelerates only ~0.18 m/s², so a harder
@@ -97,9 +98,10 @@ BALL_POS_NOISE_XY = 0.015
 #     KICK_W · (time below target) = OVERSHOOT_W · (time above target)
 # so the ball stays above target for a fraction KICK_W / (KICK_W + OVERSHOOT_W) of
 # the post-kick episode. 12 / 4 (target 1.0) put it ~3 s above → peak ≈ target +
-# 0.5 m/s, as measured. 24 / 48 puts it ~1.5 s above → peak ≈ 0.75 m/s.
+# 0.5 m/s, as measured. A 1:2 ratio puts it ~1.5 s above; measured at target 0.5:
+# peak 0.6 m/s (the ball decelerates faster than the 0.18 m/s² estimate at low speed).
 # The at-target payoff (KICK_W · target = 12/step) is kept from the 1.0 recipe.
-BALL_TARGET_SPEED = 0.5
+BALL_TARGET_SPEED = 0.8
 BALL_KICK_WEIGHT = 12.0 / BALL_TARGET_SPEED
 BALL_OVERSHOOT_WEIGHT = -2.0 * BALL_KICK_WEIGHT
 
