@@ -78,7 +78,7 @@ class OnnxMLP(torch.nn.Module):
         return x
 
 
-def build_env(num_envs, device, seed, mouth="home"):
+def build_env(num_envs, device, seed, mouth="home", render_mode=None):
     cfg = make_microduck_velstand_env_cfg(play=False, rough=False)
     cfg = make_backlash_variant(cfg, MICRODUCK_ALLCOLLISIONS_BACKLASH_ROBOT_CFG)
     cfg.scene.num_envs = num_envs
@@ -97,7 +97,7 @@ def build_env(num_envs, device, seed, mouth="home"):
         if name == "mouth" and mouth == "random":
             continue  # training's resampling: a moving mouth
         c.resampling_time_range = (1e6, 1e6)
-    env = ManagerBasedRlEnv(cfg=cfg, device=device)
+    env = ManagerBasedRlEnv(cfg=cfg, device=device, render_mode=render_mode)
     env.common_step_counter = 10**9  # every remaining (DR-range) curriculum at its final stage
     return env
 

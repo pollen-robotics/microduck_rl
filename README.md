@@ -235,10 +235,13 @@ uv run publish --onnx output.onnx --repo <user>/microduck-flamingo \
 # A new gait for a slot
 uv run publish --onnx output.onnx --repo <user>/microduck-my-walk --kind perpetual --slot walk
 
-# Ship a rollout video too: uploaded as replay.mp4, which the Hub's replay widget plays
-uv run scripts/render_policy.py output.onnx --seconds 10 --video media/bow.mp4
-uv run publish --onnx output.onnx --repo <user>/microduck-bow --kind episodic --duration-s 4.0 \
-    --video media/bow.mp4
+# Ship a rollout video too: uploaded as replay.mp4, which the Hub's replay widget plays.
+# scripts/render_policy.py renders headless with scripted commands (velstand, kick-right,
+# kick-left; Linux needs MUJOCO_GL=egl); for another task, `uv run play <task> --video ...`
+# records the viewer run into <run>/videos/play/.
+MUJOCO_GL=egl uv run scripts/render_policy.py kick-right output.onnx media/kick.mp4
+uv run publish --onnx output.onnx --repo <user>/microduck-kick --kind episodic --duration-s 0.5 \
+    --video media/kick.mp4
 
 # A remix (warm-started / fine-tuned from someone's published policy): name the parent so the
 # model card sets `base_model` and the Hub links the two

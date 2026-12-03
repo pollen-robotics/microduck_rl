@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Render an exported ONNX policy to MP4, headless, with scripted commands, for the Hub card
+(`uv run publish --video out.mp4`, uploaded as replay.mp4).
+
+The policy runs in the training env (the benches' builders: final DR stage, no pushes, no
+terminations) through the same torch replica of the exported graph the benches use, so what
+the video shows is what the ONNX does. The env's offscreen renderer follows the trunk.
+
+  velstand    stand, walk forward, turn in place both ways, walk back, look around (head
+              yaw sweep + nod), stand. Mouth closed (the daemon's idle).
+  kick-right  two kicks of the right foot: head at HOME, then head turned (kick_bench's
+  kick-left   --head random ranges, fixed seed) — what the daemon triggers from a walk.
+
+Headless on Linux needs `MUJOCO_GL=egl`.
+
+  MUJOCO_GL=egl uv run scripts/render_policy.py velstand logs/bench_onnx/vs3_3998.onnx out.mp4
+"""
+
+import argparse
+import math
+import os
+import sys
+
+import mediapy
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kick_bench  # noqa: E402
+import velstand_bench  # noqa: E402
+from velstand_bench import Bench, OnnxMLP  # noqa: E402
+
+from mjlab_microduck import layout  # noqa: E402
+
+# (seconds, vx, vy, wz, head yaw amplitude [rad], head pitch amplitude [rad])
+VELSTAND_SCRIPT = (
+    (2.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+    (4.0, 0.15, 0.0, 0.0, 0.0, 0.0),
+    (3.0, 0.0, 0.0, 0.8, 0.0, 0.0),
+    (3.0, 0.0, 0.0, -0.8, 0.0, 0.0),
+    (3.0, -0.1, 0.0, 0.0, 0.0, 0.0),
+    (4.0, 0.0, 0.0, 0.0, 1.2, 0.3),
+    (2.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+)
+
+
+def _frame(env):
+    return env.render()
+
+
+def render_velstand(onnx, device):
+    env = velstand_bench.build_env(1, device, seed=0, render_mode="rgb_array")
+    policy = OnnxMLP(onnx, device)
+    b = Bench(env)
+    env.reset()
+    body = torch.zeros(1, 6, device=device)
+    frames = []
+    for seconds, vx, vy, wz, yaw_amp, pitch_amp in VELSTAND_SCRIPT:
+        n = int(seconds / b.dt)
+        for k in range(n):
+            b.set_commands(torch.tensor([[vx, vy, wz]], device=device), body)
+            ph = 2 * math.pi * k / n
+            b.head._command[:, 2] = yaw_amp * math.sin(ph)
+            b.head._command[:, 1] = pitch_amp * math.sin(2 * ph)
+            b.mouth._command[:] = layout.MOUTH_CLOSED - layout.MOUTH_HOME
+            obs = b.refresh_obs()
+            env.step(policy(obs["actor"]))
+            frames.append(_frame(env))
+    return frames, 1.0 / b.dt
+
+
+def render_kick(foot, onnx, device, seconds=4.0):
+    env = kick_bench.build_env(foot, 1, device, seed=0, render_mode="rgb_array")
+    policy = OnnxMLP(onnx, device)
+    robot = env.scene["robot"]
+    mouth = env.command_manager.get_term("mouth")
+    frames = []
+    for head in ("home", "random"):
+        torch.manual_seed(3)
+        env.reset()
+        kick_bench.set_head_start(env, robot, head)
+        mouth._command[:] = layout.MOUTH_CLOSED - layout.MOUTH_HOME
+        obs = env.observation_manager.compute(update_history=True)
+        for _ in range(int(seconds / env.step_dt)):
+            obs, *_ = env.step(policy(obs["actor"]))
+            mouth._command[:] = layout.MOUTH_CLOSED - layout.MOUTH_HOME
+            frames.append(_frame(env))
+    return frames, 1.0 / env.step_dt
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=("velstand", "kick-right", "kick-left"))
+    ap.add_argument("onnx")
+    ap.add_argument("out")
+    ap.add_argument("--device", default="cuda:0")
+    args = ap.parse_args()
+    if args.mode == "velstand":
+        frames, fps = render_velstand(args.onnx, args.device)
+    else:
+        frames, fps = render_kick(args.mode.split("-")[1], args.onnx, args.device)
+    mediapy.write_video(args.out, frames, fps=fps)
+    print(f"[render_policy] {len(frames)} frames at {fps:.0f} fps -> {args.out}")
+
+
+if __name__ == "__main__":
+    main()
