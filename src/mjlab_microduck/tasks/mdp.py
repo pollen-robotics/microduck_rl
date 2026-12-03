@@ -2774,8 +2774,15 @@ def upright_while_tall(
     height_low: float,
     height_high: float,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    command_name: str | None = None,
 ) -> torch.Tensor:
     """Linear upright reward weighted by a smoothstep on trunk z.
+
+    With ``command_name`` (a posture command), the reward is also scaled by
+    ``1 - alpha`` (alpha = the slewed blend, 1 = SIT): standing tall pays only
+    while standing is commanded. Height-only gating paid a robot that ignored
+    a sit command for staying tall (SS-1: 12 vs 2.8 per 8 s for the sitters),
+    one of the terms that let "refuse to sit" keep ~2/3 of the reward.
 
     Returns ``body_upright_linear * smoothstep((z - low)/(high - low))`` so the
     upright incentive is full while the robot is still standing tall, and
@@ -2794,6 +2801,8 @@ def upright_while_tall(
     )
     t = torch.clamp((z - height_low) / max(height_high - height_low, 1e-6), 0.0, 1.0)
     smooth = t * t * (3.0 - 2.0 * t)
+    if command_name is not None:
+        smooth = smooth * (1.0 - _posture_blend(env, command_name))
     return upright * smooth
 
 
@@ -6983,12 +6992,24 @@ def posture_pose_match(
     joint_indices: list,
     std: float = 0.5,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    reduce: str = "mean",
 ) -> torch.Tensor:
-    """Gaussian pose-match against the commanded posture's target pose."""
+    """Gaussian pose-match against the commanded posture's target pose.
+
+    reduce="mean": one Gaussian per joint, averaged. Joints that barely differ
+    between the two poses pay whatever the robot does: standing legs score 0.60
+    against the SIT target (only knees and ankles differ).
+    reduce="rms": one Gaussian on the mean squared error — standing legs score
+    0.13 against the SIT target, a perfect pose still 1.
+    """
     asset = env.scene[asset_cfg.name]
     _, target = _posture_targets(env, asset, command_name, sit_overrides)
     joint_pos = _servo_joint_pos(env, asset)[:, joint_indices]
     target = target[:, joint_indices]
+    if reduce == "rms":
+        return torch.exp(-(((joint_pos - target) / std) ** 2).mean(dim=-1))
+    if reduce != "mean":
+        raise ValueError(f"posture_pose_match: unknown reduce {reduce!r}")
     return torch.exp(-((joint_pos - target) / std) ** 2).mean(dim=-1)
 
 

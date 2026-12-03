@@ -277,6 +277,9 @@ def make_microduck_sitstand_env_cfg(
             "std":           0.5,
             "joint_indices": _LEG_JOINTS,
             "sit_overrides": SITTING_TARGET_OVERRIDES,
+            # SS-2: one Gaussian on the MSE (per-joint mean paid standing legs
+            # 0.60 of the sit score — the "refuse to sit" basin, see mdp).
+            "reduce":        "rms",
         },
     )
 
@@ -409,6 +412,8 @@ def make_microduck_sitstand_env_cfg(
             "height_low":  SIT_UPRIGHT_Z,
             "height_high": STAND_UPRIGHT_Z,
             "asset_cfg":   SceneEntityCfg("robot", body_names=("trunk_base",)),
+            # SS-2: × (1 - alpha) — tall pays only while STAND is commanded.
+            "command_name": "twist",
         },
     )
 

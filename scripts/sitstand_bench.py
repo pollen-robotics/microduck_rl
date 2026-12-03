@@ -15,6 +15,10 @@ training perturbation events (the bench applies its own). Cases (one clean run p
   head_stand spawn standing, flag STAND, the same head jumps: fell, max tilt
   tip        spawn seated, flag SIT, a backward pitch kick (|w| uniform 1.5..3.25 rad/s, the
              deployed policy's last training stage) at t = 1 s: recovered (tilt < 20 at the end)
+  sit_com    the sit case with the trunk CoM x offset FORCED per env, swept over the training
+             DR range (+-15 mm): refused (trunk never below 0.10 m) per 10 mm bin. SS-1 learned
+             to ignore the sit command on forward-CoM robots (86 % refused at +10..+15 mm);
+             a good policy refuses ~0 % in every bin
 
 Head ranges are the training curriculum's final stage. The mouth command is held CLOSED (the
 daemon's idle). Policies run through the batched torch replica of the exported graph
@@ -42,6 +46,7 @@ from mjlab_microduck.tasks import microduck_sitstand_env_cfg as ss  # noqa: E402
 
 SEATED_Z, STANDING_Z = 0.075, 0.10
 TIP_RANGE = (1.5, 3.25)
+COM_SWEEP = 0.015  # = the sitstand com_range curriculum's final stage
 
 
 def build_env(num_envs, device, seed):
@@ -75,6 +80,9 @@ def run(env, policy, case, seconds):
     twist, head, mouth = cm.get_term("twist"), cm.get_term("head_pose"), cm.get_term("mouth")
     gs = env.event_manager.get_term_cfg("set_ground_state").params
     seated_start = case in ("rise", "head_sit", "tip")
+    sweep = case == "sit_com"
+    if sweep:
+        case = "sit"
     gs["sitting_prob"], gs["standing_prob"] = (1.0, 0.0) if seated_start else (0.0, 1.0)
 
     def flag(t):
@@ -85,7 +93,12 @@ def run(env, policy, case, seconds):
         return 1.0 if case in ("head_sit", "tip") else 0.0
 
     env.reset()
+    if sweep:  # after the reset DR draw; the other axes keep theirs
+        ids = robot.indexing.body_ids[robot.body_names.index("trunk_base")]
+        com_off = torch.linspace(-COM_SWEEP, COM_SWEEP, N, device=dev)
+        env.sim.model.body_ipos[:, ids, 0] = float(env.sim.mj_model.body_ipos[int(ids), 0]) + com_off
     hr = head_range(env)
+    zmin = torch.full((N,), 9.0, device=dev)
     head_cmd = torch.zeros(N, 4, device=dev)
     servo = m._servo_joint_ids(env, robot)
     neck = [servo[i] for i in layout.NECK]
@@ -122,6 +135,8 @@ def run(env, policy, case, seconds):
         z = robot.data.root_link_pos_w[:, 2] - env.scene.env_origins[:, 2]
         vz = robot.data.root_link_lin_vel_w[:, 2]
         max_tilt = torch.maximum(max_tilt, tilt)
+        if t >= 0.5:
+            zmin = torch.minimum(zmin, z)
         if t >= 0.5:  # after the posture command changes (not the spawn settling)
             peak_down = torch.maximum(peak_down, -vz)
             peak_up = torch.maximum(peak_up, vz)
@@ -142,6 +157,15 @@ def run(env, policy, case, seconds):
     q = lambda x, p: torch.quantile(x.float(), p).item() if x.numel() else float("nan")
     pct = lambda b: 100 * b.float().mean().item()
     out = {}
+    if sweep:
+        edges = torch.linspace(-COM_SWEEP, COM_SWEEP, 4, device=dev)
+        for i in range(3):
+            mk = (com_off >= edges[i]) & (com_off <= edges[i + 1])
+            lab = f"refused %, CoM x {1000 * edges[i]:+.0f}..{1000 * edges[i + 1]:+.0f} mm"
+            out[lab] = pct(zmin[mk] > 0.10)
+        out["refused % (all)"] = pct(zmin > 0.10)
+        out["fell %"] = pct(fell)
+        return out
     if case == "sit":
         ok = ~torch.isnan(t_done)
         out = {"seated at end %": pct(end_seated), "fell %": pct(fell),
@@ -166,7 +190,7 @@ def run(env, policy, case, seconds):
     return out
 
 
-CASES = {"sit": 8.0, "rise": 8.0, "head_sit": 10.0, "head_stand": 10.0, "tip": 6.0}
+CASES = {"sit": 8.0, "sit_com": 8.0, "rise": 8.0, "head_sit": 10.0, "head_stand": 10.0, "tip": 6.0}
 
 
 def main():
