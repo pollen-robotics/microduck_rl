@@ -49,7 +49,7 @@ TIP_RANGE = (1.5, 3.25)
 COM_SWEEP = 0.015  # = the sitstand com_range curriculum's final stage
 
 
-def build_env(num_envs, device, seed):
+def build_env(num_envs, device, seed, render_mode=None, viewer=None):
     cfg = ss.make_microduck_sitstand_env_cfg(play=False)
     cfg.scene.num_envs = num_envs
     cfg.seed = seed
@@ -63,7 +63,9 @@ def build_env(num_envs, device, seed):
         cfg.curriculum.pop(k)
     for c in cfg.commands.values():
         c.resampling_time_range = (1e6, 1e6)
-    env = ManagerBasedRlEnv(cfg=cfg, device=device)
+    for k, v in (viewer or {}).items():  # offscreen camera (scripts/render_policy.py)
+        setattr(cfg.viewer, k, v)
+    env = ManagerBasedRlEnv(cfg=cfg, device=device, render_mode=render_mode)
     env.common_step_counter = 10**9  # DR / head-range curricula at their final stage
     return env
 

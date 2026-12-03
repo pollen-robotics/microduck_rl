@@ -10,6 +10,8 @@ the video shows is what the ONNX does. The env's offscreen renderer follows the 
               yaw sweep + nod), stand. Mouth closed (the daemon's idle).
   kick-right  two kicks of the right foot: head at HOME, then head turned (HEAD_TURNED) —
   kick-left   as when the daemon triggers a kick from a walk with the head turned.
+  sitstand    stand, sit down (posture flag 1 in twist vx), look around seated (head yaw sweep
+              + nod), stand up, look around standing.
 
 Headless on Linux needs `MUJOCO_GL=egl`.
 
@@ -26,6 +28,7 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kick_bench  # noqa: E402
+import sitstand_bench  # noqa: E402
 import velstand_bench  # noqa: E402
 from velstand_bench import Bench, OnnxMLP  # noqa: E402
 
@@ -50,6 +53,14 @@ VIEWER = dict(height=720, width=960, distance=0.9, elevation=-15.0)
 KICK_DISTANCE = 1.3
 # Second kick's head start, offsets from HOME [rad]: neck_pitch, head_pitch, head_yaw, head_roll.
 HEAD_TURNED = (0.3, -0.3, 1.2, 0.15)  # back off so the ball's roll stays in frame for a while
+# (seconds, posture flag (1 = sit), head yaw amplitude [rad], head pitch amplitude [rad])
+SITSTAND_SCRIPT = (
+    (1.5, 0.0, 0.0, 0.0),
+    (3.5, 1.0, 0.0, 0.0),
+    (5.0, 1.0, 1.5, 0.3),
+    (3.0, 0.0, 0.0, 0.0),
+    (4.0, 0.0, 1.5, 0.3),
+)
 FRONT_QUARTER = 135.0  # deg from behind: front-left three-quarter view
 
 
@@ -85,6 +96,33 @@ def render_velstand(onnx, device):
     return frames, 1.0 / b.dt
 
 
+def render_sitstand(onnx, device):
+    env = sitstand_bench.build_env(1, device, seed=0, render_mode="rgb_array", viewer=VIEWER)
+    gs = env.event_manager.get_term_cfg("set_ground_state").params
+    gs["sitting_prob"], gs["standing_prob"] = 0.0, 1.0
+    policy = OnnxMLP(onnx, device)
+    cm = env.command_manager
+    twist, head, mouth = cm.get_term("twist"), cm.get_term("head_pose"), cm.get_term("mouth")
+    torch.manual_seed(0)
+    env.reset()
+    _aim(env, 100.0)  # mostly from the side: the sit is a sagittal motion
+    obs = env.observation_manager.compute(update_history=True)
+    frames = []
+    for seconds, flag, yaw_amp, pitch_amp in SITSTAND_SCRIPT:
+        n = int(seconds / env.step_dt)
+        for k in range(n):
+            ph = 2 * math.pi * k / n
+            twist.vel_command_b[:] = 0.0
+            twist.vel_command_b[:, 0] = flag
+            head._command[:] = 0.0
+            head._command[:, 2] = yaw_amp * math.sin(ph)
+            head._command[:, 1] = pitch_amp * math.sin(2 * ph)
+            mouth._command[:] = layout.MOUTH_CLOSED - layout.MOUTH_HOME
+            obs, *_ = env.step(policy(obs["actor"]))
+            frames.append(_frame(env))
+    return frames, 1.0 / env.step_dt
+
+
 def render_kick(foot, onnx, device, seconds=4.0):
     env = kick_bench.build_env(foot, 1, device, seed=0, render_mode="rgb_array",
                                  viewer={**VIEWER, "distance": KICK_DISTANCE})
@@ -117,13 +155,15 @@ def render_kick(foot, onnx, device, seconds=4.0):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("velstand", "kick-right", "kick-left"))
+    ap.add_argument("mode", choices=("velstand", "sitstand", "kick-right", "kick-left"))
     ap.add_argument("onnx")
     ap.add_argument("out")
     ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args()
     if args.mode == "velstand":
         frames, fps = render_velstand(args.onnx, args.device)
+    elif args.mode == "sitstand":
+        frames, fps = render_sitstand(args.onnx, args.device)
     else:
         frames, fps = render_kick(args.mode.split("-")[1], args.onnx, args.device)
     mediapy.write_video(args.out, frames, fps=fps)
