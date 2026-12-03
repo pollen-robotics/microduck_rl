@@ -25,7 +25,12 @@ SCHEMA_VERSION = 2
 #   65 -> 15 (2026-12): 51 proprioception (15 joints incl. the mouth) + 13 command + mouth command;
 #   61 -> 14 (legacy):  48 proprioception (14 joints, no mouth) + 13 command.
 # The daemon tells them apart by the network's shape and holds the mouth itself under a legacy one.
-MODEL_API = 1
+# The daemon's model API (updater-design.md §5.5): 1 feed-forward 61 -> 14, 2 recurrent state,
+# 3 the mouth family. A manifest declares what its network needs, so a daemon from before the
+# mouth family refuses a 65 -> 15 policy as "update the daemon first", not on its width.
+MODEL_API = 3          # the newest this repo publishes
+MOUTH_MODEL_API = 3
+LEGACY_MODEL_API = 1
 OBS_LEN = 65
 ACTION_LEN = 15
 LEGACY_OBS_LEN = 61
@@ -171,7 +176,7 @@ def build_manifest(
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "model_api": MODEL_API,
+        "model_api": model_api_for(obs_len),
         "obs_len": obs_len,
         "action_len": action_len,
         "robot": dict(ROBOT),
@@ -220,6 +225,8 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         raise ManifestError(f"{obs} -> {act}: not a microduck policy shape {SHAPES}")
     if (api := manifest.get("model_api")) is not None and api > MODEL_API:
         raise ManifestError(f"model_api {api}: this repo targets {MODEL_API}")
+    if api is not None and obs == OBS_LEN and api < MOUTH_MODEL_API:
+        raise ManifestError(f"model_api {api}: a {OBS_LEN} -> {ACTION_LEN} (mouth family) policy needs {MOUTH_MODEL_API}")
     model = (manifest.get("robot") or {}).get("model")
     if model is not None and model.lower() != ROBOT["model"]:
         raise ManifestError(f"robot.model {model!r}: this is a {ROBOT['model']} policy repo")
@@ -281,6 +288,19 @@ def inspect_onnx(path: Path) -> OnnxShape:
     )
 
 
+def model_api_for(obs_len: int) -> int:
+    """The model API a feed-forward network of this input width needs."""
+    return MOUTH_MODEL_API if obs_len == OBS_LEN else LEGACY_MODEL_API
+
+
+def onnx_layout(path: Path) -> str | None:
+    """The observation layout name the export wrote into the ONNX metadata, if any."""
+    import onnx
+
+    model = onnx.load(str(path), load_external_data=False)
+    return next((p.value for p in model.metadata_props if p.key == "layout"), None)
+
+
 def check_onnx(path: Path) -> OnnxShape:
     """Refuse a file the daemon would refuse at load: a shape that is not 65 -> 15 (or legacy 61 -> 14)."""
     if not path.exists():
@@ -291,6 +311,14 @@ def check_onnx(path: Path) -> OnnxShape:
             f"{path.name}: {shape.obs_len} -> {shape.action_len}, the robot builds {OBS_LEN} -> {ACTION_LEN} "
             f"(or legacy {LEGACY_OBS_LEN} -> {LEGACY_ACTION_LEN}; a 51-D policy is the older 3-value-command "
             "family, which the daemon refuses)"
+        )
+    from mjlab_microduck import layout as _layout
+
+    tag = onnx_layout(path)
+    if tag and (shape.obs_len, tag) != (OBS_LEN, _layout.LAYOUT_NAME):
+        raise ManifestError(
+            f"{path.name}: layout {tag!r} for {shape.obs_len} -> {shape.action_len}; the daemon runs "
+            f"{_layout.LAYOUT_NAME!r} at {OBS_LEN} -> {ACTION_LEN} (and untagged legacy networks)"
         )
     return shape
 

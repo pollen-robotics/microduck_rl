@@ -69,7 +69,10 @@ def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str
 
     from mjlab_microduck.publish.manifest import git_provenance
 
-    out = {"task_id": task_id}
+    from mjlab_microduck import layout
+
+    # The observation layout's name: the daemon checks it against the network's shape.
+    out = {"task_id": task_id, "layout": layout.LAYOUT_NAME}
     if checkpoint_path is not None:
         out["checkpoint"] = str(_iteration_of(checkpoint_path))
         out["checkpoint_sha256"] = hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest()

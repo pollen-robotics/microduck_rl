@@ -144,6 +144,12 @@ previous model before anything else touches them.
   Legacy policies (61D → 14, before 2026-12) still exist on robots: the daemon
   tells the two families apart by the network's shape and holds the mouth
   itself under a legacy one; `infer_policy.py` does the same.
+- **The layout has a name and a model API.** Every export writes ONNX metadata
+  `layout = layout.LAYOUT_NAME` ("mouth-v1"); the daemon refuses a network whose name is not the
+  one it knows for that shape (untagged = judged by width). Change an input's or output's
+  MEANING at the same width (joint order, mouth range/home, a padded slot put to use) → new
+  name here AND in the daemon (`Family::layout`). `publish` manifests declare `model_api` 3 for
+  65 → 15 (1 for legacy 61 → 14), so a pre-mouth daemon says "update the daemon first".
 - **Legacy checkpoints load into 65D envs automatically** (mdp.py Patch 6,
   `legacy_ckpt.py`): actor/critic inputs are mapped per obs term, the mouth
   columns get zero weights + a neutral normalizer, the mouth action a zero

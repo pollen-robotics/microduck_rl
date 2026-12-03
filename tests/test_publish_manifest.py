@@ -90,7 +90,7 @@ def test_constants_are_the_daemons():
     assert (m.OBS_LEN, m.ACTION_LEN) == (layout.OBS_LEN, layout.ACTION_LEN) == (65, 15)
     assert (m.LEGACY_OBS_LEN, m.LEGACY_ACTION_LEN) == (layout.LEGACY_OBS_LEN, layout.LEGACY_ACTION_LEN) == (61, 14)
     assert m.ROBOT["model"] == "microduck"
-    assert m.MODEL_API == 1
+    assert m.MODEL_API == m.MOUTH_MODEL_API == 3 and m.LEGACY_MODEL_API == 1  # robotd MODEL_API
     assert m.SCHEMA_VERSION == 2
 
 
@@ -119,7 +119,8 @@ def test_the_official_set_validates_per_entry():
     [
         ({"obs_len": 51}, "obs_len"),
         ({"action_len": 12}, "action_len"),
-        ({"model_api": 2}, "model_api"),
+        ({"model_api": 4}, "model_api"),
+        ({"obs_len": 65, "action_len": 15, "model_api": 1}, "model_api"),
         ({"robot": {"model": "reachy"}}, "robot.model"),
         ({"kind": "oneshot"}, "kind"),
         ({"command": {"encoding": "telepathy"}}, "encoding"),
@@ -145,7 +146,7 @@ def test_an_episodic_manifest_is_a_loadable_skill():
     )
     m.validate_manifest(built)
     assert built["schema_version"] == 2
-    assert (built["obs_len"], built["action_len"], built["model_api"]) == (65, 15, 1)
+    assert (built["obs_len"], built["action_len"], built["model_api"]) == (65, 15, 3)
     assert "mouth" in built["command"]
     assert built["robot"] == m.ROBOT
     assert built["command"]["encoding"] == "constant"
@@ -259,6 +260,31 @@ def test_a_legacy_61_to_14_graph_still_passes_and_gets_a_legacy_manifest(tmp_pat
     built = m.build_manifest(name="old-walk", kind="perpetual", description="Walks.", obs_len=61, action_len=14)
     m.validate_manifest(built)
     assert (built["obs_len"], built["action_len"]) == (61, 14) and "mouth" not in built["command"]
+    assert built["model_api"] == 1  # legacy feed-forward: loads on every daemon
+
+
+def _tag(path: Path, layout_name: str) -> Path:
+    model = onnx.load(str(path))
+    model.metadata_props.add(key="layout", value=layout_name)
+    onnx.save(model, str(path))
+    return path
+
+
+def test_the_layout_tag_must_match_the_shape(tmp_path):
+    """The export names the observation layout (metadata `layout`); the daemon refuses a name it
+    does not know for the network's shape, so publish refuses it first. Untagged passes (width)."""
+    from mjlab_microduck import layout
+    m.check_onnx(_tag(_tiny_policy(tmp_path / "ok.onnx"), layout.LAYOUT_NAME))
+    with pytest.raises(m.ManifestError, match="layout"):
+        m.check_onnx(_tag(_tiny_policy(tmp_path / "v2.onnx"), "mouth-v2"))
+    with pytest.raises(m.ManifestError, match="layout"):
+        m.check_onnx(_tag(_tiny_policy(tmp_path / "old.onnx", obs_len=61, action_len=14), layout.LAYOUT_NAME))
+
+
+def test_the_daemon_layout_name():
+    """Must equal duck_control's `Family::Mouth.layout()` in the microduck repo."""
+    from mjlab_microduck import layout
+    assert layout.LAYOUT_NAME == "mouth-v1"
 
 
 def test_mixed_shapes_are_refused():

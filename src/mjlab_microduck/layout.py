@@ -52,6 +52,12 @@ MOUTH_CLOSED = -0.0872664626
 MOUTH_OPEN = 0.5235987756
 MOUTH_HOME = 0.0
 
+# The layout's name, written into every exported ONNX (metadata `layout`). The daemon refuses a
+# network whose name is not the one it knows for that shape (and judges an untagged one by its
+# width). Give the layout a NEW name whenever the meaning of an input or output changes at the
+# same width (joint order, mouth range or home, a zero-padded slot put to use).
+LAYOUT_NAME = "mouth-v1"
+
 # Command block, in obs order.
 COMMAND_DIMS = (("twist", 3), ("head_pose", 4), ("body_pose", 6), ("mouth", 1))
 
