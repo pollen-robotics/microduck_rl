@@ -435,6 +435,15 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
     ]
     if base_model:
         lines += ["", f"A remix of [{base_model}](https://huggingface.co/{base_model})."]
+    command = manifest.get("command") or {}
+    described = {k: command[k] for k in ("twist", "head", "body", "mouth")
+                 if isinstance(command.get(k), str) and command[k] != "unused (zeros)"}
+    if described:
+        lines += ["", "## Commands", ""]
+        lines += [f"- **{k}**: {v}" for k, v in described.items()]
+    if manifest.get("eval"):
+        lines += ["", "## Evaluation", ""]
+        lines += [f"- **{k}**: {v}" for k, v in manifest["eval"].items()]
     if training:
         lines += ["", "## Training", ""]
         for key in ("task_id", "repo", "branch", "commit", "run", "checkpoint", "exported", "bundle"):
