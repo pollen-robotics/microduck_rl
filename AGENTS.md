@@ -120,7 +120,7 @@ previous model before anything else touches them.
 - **Checks before installing a re-export**: zip config == repo config; physics
   (body masses, inertias, joint axes/ranges/positions, sites) identical to the
   previous model except where the CAD changed on purpose; every sed took effect
-  (trunk z, foot geom names, power_support, head_camera); colliding/visible part
+  (trunk z, foot geom names, power_support, head_camera, tof parallel to head_camera); colliding/visible part
   lists as intended; no permanent self-contacts; CPU step time vs before.
 
 ## Invariants — do not break these

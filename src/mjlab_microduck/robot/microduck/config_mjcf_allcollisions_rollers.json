@@ -44,7 +44,8 @@
         "sed -i 's/ inheritrange=\"1\"//g' robot_allcollisions_rollers.xml",
         "echo 'passive_RR_wheel: its Onshape mate exports a -y axis (the other 3 wheels are +y; _inv had no effect, 2026-12-01); flipped here so every wheel spins +y when rolling forward'",
         "sed -i 's/<joint axis=\"0 0 1\" name=\"passive_RR_wheel\"/<joint axis=\"0 0 -1\" name=\"passive_RR_wheel\"/' robot_allcollisions_rollers.xml",
-        "sed -i 's|<site[^>]*name=\"head_camera\"[^>]*pos=\"\\([^\"]*\\)\"[^>]*/>|&\\n              <camera name=\"head_camera\" pos=\"\\1\" quat=\"0 0 -1 0\"/>|' robot_allcollisions_rollers.xml"
+        "sed -i 's|<site[^>]*name=\"head_camera\"[^>]*pos=\"\\([^\"]*\\)\"[^>]*/>|&\\n              <camera name=\"head_camera\" pos=\"\\1\" quat=\"0 0 -1 0\"/>|' robot_allcollisions_rollers.xml",
+        "sed -i 's|\\(<site[^>]*name=\"tof\"[^>]*quat=\"\\)[^\"]*\"|\\10.5 0.5 0.5 -0.5\"|' robot_allcollisions_rollers.xml"
     ],
     "joint_properties": {
         "default": {
