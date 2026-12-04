@@ -93,6 +93,10 @@ def default_bc_cfg() -> dict:
         "anchor_checkpoint_path": None,
         "anchor_hf_checkpoint": "hf://pollen-robotics/microduck-training/bundles/velocity2/441tzs6d_3750",
         "anchor_coef": 1.0,
+        # Action columns the walk anchor does NOT teach (its labels there are dropped from the BC
+        # loss on upright frames; the stand teacher's fallen frames are unaffected). E.g.
+        # layout.NECK for a head-stabilization reward the anchor's bobbing neck would fight.
+        "anchor_exclude_cols": (),
         "anchor_tilt_deg": 25.0,
         # Body-control routing (2026-10, branch improve_velstand2). When body_slice is set,
         # STANDING frames (twist obs exactly 0) with a non-zero body command on
@@ -356,6 +360,9 @@ class PpoWithExpertBc(PPO):
                 target[~fallen] = self.anchor(anc_td)
         n = idx.numel()
         mb = max(cfg.get("min_mini_batch", 1), n // cfg["mini_batches"])
+        anchor_drop = tuple(cfg.get("anchor_exclude_cols", ()))
+        anchor_drop_mask = torch.zeros(1, target.shape[1], dtype=torch.bool, device=self.device)
+        anchor_drop_mask[0, list(anchor_drop)] = True
         total = 0.0
         steps = 0
         for _ in range(cfg["epochs"]):
@@ -364,9 +371,18 @@ class PpoWithExpertBc(PPO):
                 sel = perm[s:s + mb]
                 pred = self.actor(obs_td[sel])
                 err = pred - target[sel]
+                if anchor_drop and err.shape[1] == layout.N_JOINTS:
+                    # Anchor (upright) frames: the walk anchor's neck labels are not imitated.
+                    keep = torch.ones_like(err)
+                    keep[~fallen[sel].unsqueeze(-1).expand_as(err) & anchor_drop_mask.expand_as(err)] = 0.0
+                    err = err * keep
+                    cols = keep
+                else:
+                    cols = torch.ones_like(err)
                 if cfg.get("exclude_mouth", True) and err.shape[1] == layout.N_JOINTS:
                     err = err[:, list(layout.NON_MOUTH)]
-                loss = (weight[sel] * err.pow(2).mean(dim=1)).mean()
+                    cols = cols[:, list(layout.NON_MOUTH)]
+                loss = (weight[sel] * err.pow(2).sum(dim=1) / cols.sum(dim=1).clamp_min(1.0)).mean()
                 self.bc_optimizer.zero_grad()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.max_grad_norm)

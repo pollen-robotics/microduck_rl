@@ -5823,6 +5823,44 @@ def foot_air_time_safe(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor
     return _finite(_velocity_obs.foot_air_time(env, sensor_name))
 
 
+def head_angular_wobble(
+    env: ManagerBasedRlEnv,
+    tau_s: float = 0.5,
+    head_body: str = "bottom_head_shell",
+    gate_tilt_full_deg: float = 20.0,
+    gate_tilt_zero_deg: float = 35.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Cost (>= 0, NEGATIVE weight): squared high-passed WORLD angular velocity of the head.
+
+    The head's world angular velocity minus its own ``tau_s`` EMA: the gait-frequency wobble
+    (2-3 Hz) passes, steady turning and slow deliberate head moves (commanded head pose) do
+    not. Unlike joint-space head tracking (unescapable: a 38 %-of-mass head must move relative
+    to the trunk while stepping), this is escapable: the four neck joints can counter-rotate
+    the trunk's oscillation. Measured on velstand_prod (2026-12): walking, the head wobbles
+    1.5-1.9x MORE than the trunk (0.6-0.8 vs 0.3-0.5 rad/s per axis), so the neck currently
+    amplifies the trunk's motion.
+
+    Gated on trunk tilt (full below ``gate_tilt_full_deg``, zero above ``gate_tilt_zero_deg``,
+    smoothstep): falls and get-ups are not taxed for head motion.
+    """
+    asset = env.scene[asset_cfg.name]
+    hb = asset.body_names.index(head_body)
+    w = torch.nan_to_num(asset.data.body_link_ang_vel_w[:, hb], nan=0.0)
+    if not hasattr(env, "_head_w_ema"):
+        env._head_w_ema = w.clone()
+    fresh = env.episode_length_buf <= 1
+    env._head_w_ema[fresh] = w[fresh]
+    alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-6))
+    env._head_w_ema = (1.0 - alpha) * env._head_w_ema + alpha * w
+    cost = (w - env._head_w_ema).pow(2).sum(dim=-1)
+    quat = asset.data.root_link_quat_w
+    cos_tilt = 1.0 - 2.0 * (quat[:, 1] ** 2 + quat[:, 2] ** 2)
+    tilt_deg = torch.rad2deg(torch.acos(cos_tilt.clamp(-1.0, 1.0)))
+    st = torch.clamp((gate_tilt_zero_deg - tilt_deg) / max(gate_tilt_zero_deg - gate_tilt_full_deg, 1e-6), 0.0, 1.0)
+    return cost * (st * st * (3.0 - 2.0 * st))
+
+
 def head_pose_bias_penalty(
     env: ManagerBasedRlEnv,
     command_name: str = "head_pose",

@@ -492,6 +492,17 @@ PROTECT_FULL_ITER = RECOVERY_ECON_KICKIN_ITER + 400
 PROTECT_STAGE0_FRAC = 0.25
 SERVO_IMPACT_WEIGHT = -0.02     # per N above 2 N on servo housings, per step
 HEAD_IMPACT_WEIGHT = -0.01      # per N above 15 N on the head subtree
+
+# Head stabilization (2026-12, branch velstand-head-stable). velstand_prod's head wobbles 1.5-1.9x
+# MORE than its trunk while walking (world angular velocity, 0.6-0.8 vs 0.3-0.5 rad/s per axis):
+# the neck amplifies the gait's rotation instead of cancelling it. head_angular_wobble prices the
+# high-passed (0.5 s EMA) WORLD angular velocity of the head — escapable through the neck, unlike
+# a joint-space head-tracking tolerance (the 2026-08 lesson: that one stopped the walk). Ramped in
+# after the walk exists (absolute iterations: a resume from velstand_prod starts at 3998), and the
+# walk anchor no longer teaches the neck (its labels ARE the bobbing).
+ENABLE_HEAD_STABILITY = True
+HEAD_WOBBLE_TAU_S = 0.5
+HEAD_WOBBLE_STAGES = ((4000, -0.1), (4250, -0.25))   # (iteration, weight); current cost ~1-1.8 walking
 TRUNK_IMPACT_WEIGHT = -0.01     # per N above 20 N on the trunk shell
 SERVO_ACC_SPIKE_WEIGHT = -1e-3  # per rad/s² above 300 (summed over servos)
 SERVO_STALL_WEIGHT = -0.05      # per stalled servo per step
@@ -702,6 +713,13 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
     # EMA below z=0.09 / beyond 40° tilt (matching REWARD_GATE_TILT_DEG), so
     # the term prices exactly what it does in the velocity env — sustained droop while
     # actually standing/walking — and nothing during recovery.
+    if ENABLE_HEAD_STABILITY:
+        cfg.rewards["head_wobble"] = RewardTermCfg(
+            func=microduck_mdp.head_angular_wobble,
+            weight=0.0,  # ramped by the head_wobble_weight curriculum
+            params={"tau_s": HEAD_WOBBLE_TAU_S, "gate_tilt_full_deg": 20.0,
+                    "gate_tilt_zero_deg": REWARD_GATE_TILT_DEG},
+        )
     cfg.rewards["head_pose_bias"].params.update({
         "gate_height_low":    0.09,
         "gate_height_high":   0.11,
@@ -979,6 +997,15 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
                 ],
             },
         )
+    if ENABLE_HEAD_STABILITY:
+        cfg.curriculum["head_wobble_weight"] = CurriculumTermCfg(
+            func=microduck_mdp.reward_weight,
+            params={
+                "reward_name": "head_wobble",
+                "weight_stages": [{"step": 0, "weight": 0.0}] + [
+                    {"step": it * NUM_STEPS_PER_ENV, "weight": w} for it, w in HEAD_WOBBLE_STAGES],
+            },
+        )
     cfg.curriculum["com_upward_weight"] = CurriculumTermCfg(
         func=microduck_mdp.reward_weight,
         params={
@@ -1032,6 +1059,7 @@ MicroduckVelStandRlCfg = RslRlOnPolicyRunnerCfg(
             **({"wandb_run_path": STAND_TEACHER_WANDB, "checkpoint_name": STAND_TEACHER_CHECKPOINT,
                 "hf_checkpoint": None, "checkpoint_path": None} if ENABLE_BASELINE_STAND_TEACHER else {}),
             "max_teacher_head_yaw": TEACHER_MAX_HEAD_YAW,
+            **({"anchor_exclude_cols": tuple(_layout.NECK)} if ENABLE_HEAD_STABILITY else {}),
         } if ENABLE_EXPERT_BC else None,
     ),
     wandb_project="mjlab_microduck",
