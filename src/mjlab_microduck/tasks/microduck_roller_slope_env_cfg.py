@@ -124,7 +124,7 @@ def make_microduck_roller_slope_env_cfg(play: bool = False) -> ManagerBasedRlEnv
     # plat (qui l'empêchait de fléchir/pencher). Il est libre de bouger son CoM
     # (hanches/genoux, inclinaison) pour tenir la pente. On récompense juste :
     # rester debout, vivre, glisser, aller droit — et ne pas tomber (terminaisons).
-    keep = {"action_rate_l2"}
+    keep = {"action_rate_l2", "mouth_tracking"}  # mouth: a policy joint everywhere since 2026-12
     for name in list(cfg.rewards.keys()):
         if name not in keep:
             del cfg.rewards[name]

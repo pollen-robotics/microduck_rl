@@ -84,11 +84,13 @@ def _tiny_policy(path: Path, obs_len: int = m.OBS_LEN, action_len: int = m.ACTIO
 
 
 def test_constants_are_the_daemons():
-    """`duck_ipc_proto`: POLICY_OBS_LEN 61, POLICY_ACTION_LEN 14, ROBOT_MODEL microduck. A drift
-    here is a refusal on every robot, before the download."""
-    assert (m.OBS_LEN, m.ACTION_LEN) == (61, 14)
+    """`duck_ipc_proto`: 65 -> 15 since the 2026-12 mouth (legacy 61 -> 14 still accepted),
+    ROBOT_MODEL microduck. A drift here is a refusal on every robot, before the download."""
+    from mjlab_microduck import layout
+    assert (m.OBS_LEN, m.ACTION_LEN) == (layout.OBS_LEN, layout.ACTION_LEN) == (65, 15)
+    assert (m.LEGACY_OBS_LEN, m.LEGACY_ACTION_LEN) == (layout.LEGACY_OBS_LEN, layout.LEGACY_ACTION_LEN) == (61, 14)
     assert m.ROBOT["model"] == "microduck"
-    assert m.MODEL_API == 1
+    assert m.MODEL_API == m.MOUTH_MODEL_API == 3 and m.LEGACY_MODEL_API == 1  # robotd MODEL_API
     assert m.SCHEMA_VERSION == 2
 
 
@@ -117,7 +119,8 @@ def test_the_official_set_validates_per_entry():
     [
         ({"obs_len": 51}, "obs_len"),
         ({"action_len": 12}, "action_len"),
-        ({"model_api": 2}, "model_api"),
+        ({"model_api": 4}, "model_api"),
+        ({"obs_len": 65, "action_len": 15, "model_api": 1}, "model_api"),
         ({"robot": {"model": "reachy"}}, "robot.model"),
         ({"kind": "oneshot"}, "kind"),
         ({"command": {"encoding": "telepathy"}}, "encoding"),
@@ -143,7 +146,8 @@ def test_an_episodic_manifest_is_a_loadable_skill():
     )
     m.validate_manifest(built)
     assert built["schema_version"] == 2
-    assert (built["obs_len"], built["action_len"], built["model_api"]) == (61, 14, 1)
+    assert (built["obs_len"], built["action_len"], built["model_api"]) == (65, 15, 3)
+    assert "mouth" in built["command"]
     assert built["robot"] == m.ROBOT
     assert built["command"]["encoding"] == "constant"
     assert built["command"]["idle"] == [0.0, 0.0, 0.0]
@@ -241,11 +245,53 @@ def test_a_bad_base_model_is_refused(base):
 # -- the ONNX gate ------------------------------------------------------------------------------
 
 
-def test_a_61_to_14_graph_passes_and_smoke_runs(tmp_path):
+def test_a_65_to_15_graph_passes_and_smoke_runs(tmp_path):
     path = _tiny_policy(tmp_path / "policy.onnx")
+    shape = m.check_onnx(path)
+    assert (shape.obs_len, shape.action_len) == (65, 15)
+    m.smoke_run_onnx(path)
+
+
+def test_a_legacy_61_to_14_graph_still_passes_and_gets_a_legacy_manifest(tmp_path):
+    path = _tiny_policy(tmp_path / "legacy.onnx", obs_len=61, action_len=14)
     shape = m.check_onnx(path)
     assert (shape.obs_len, shape.action_len) == (61, 14)
     m.smoke_run_onnx(path)
+    built = m.build_manifest(name="old-walk", kind="perpetual", description="Walks.", obs_len=61, action_len=14)
+    m.validate_manifest(built)
+    assert (built["obs_len"], built["action_len"]) == (61, 14) and "mouth" not in built["command"]
+    assert built["model_api"] == 1  # legacy feed-forward: loads on every daemon
+
+
+def _tag(path: Path, layout_name: str) -> Path:
+    model = onnx.load(str(path))
+    model.metadata_props.add(key="layout", value=layout_name)
+    onnx.save(model, str(path))
+    return path
+
+
+def test_the_layout_tag_must_match_the_shape(tmp_path):
+    """The export names the observation layout (metadata `layout`); the daemon refuses a name it
+    does not know for the network's shape, so publish refuses it first. Untagged passes (width)."""
+    from mjlab_microduck import layout
+    m.check_onnx(_tag(_tiny_policy(tmp_path / "ok.onnx"), layout.LAYOUT_NAME))
+    with pytest.raises(m.ManifestError, match="layout"):
+        m.check_onnx(_tag(_tiny_policy(tmp_path / "v2.onnx"), "mouth-v2"))
+    with pytest.raises(m.ManifestError, match="layout"):
+        m.check_onnx(_tag(_tiny_policy(tmp_path / "old.onnx", obs_len=61, action_len=14), layout.LAYOUT_NAME))
+
+
+def test_the_daemon_layout_name():
+    """Must equal duck_control's `Family::Mouth.layout()` in the microduck repo."""
+    from mjlab_microduck import layout
+    assert layout.LAYOUT_NAME == "mouth-v1"
+
+
+def test_mixed_shapes_are_refused():
+    with pytest.raises(m.ManifestError):
+        m.validate_manifest({"obs_len": 65, "action_len": 14})
+    with pytest.raises(m.ManifestError):
+        m.build_manifest(name="x", kind="perpetual", description="x", obs_len=61, action_len=15)
 
 
 def test_a_legacy_51d_graph_is_refused_before_upload(tmp_path):
@@ -256,7 +302,7 @@ def test_a_legacy_51d_graph_is_refused_before_upload(tmp_path):
 
 def test_a_wrong_action_width_is_refused(tmp_path):
     path = _tiny_policy(tmp_path / "wide.onnx", action_len=16)
-    with pytest.raises(m.ManifestError, match="16 actions"):
+    with pytest.raises(m.ManifestError, match="-> 16"):
         m.check_onnx(path)
 
 
@@ -325,3 +371,11 @@ def test_the_cli_refuses_a_missing_video(tmp_path):
             repo="someone/microduck-bow", kind="episodic", onnx=str(policy),
             duration_s=4.0, video=str(tmp_path / "nope.mp4"), dry_run=True,
         ))
+
+
+def test_a_one_shot_for_a_slot_is_loaded_into_it():
+    ep = m.build_manifest(name="kick_right_prod", kind="episodic", description="Kicks.", duration_s=0.5,
+                          slot="kick_right")
+    run = m.install_commands(ep, "pollen-robotics/kick_right_prod")
+    assert run.splitlines() == ["sudo robotctl policy load kick_right pollen-robotics/kick_right_prod",
+                                "robotctl robot do kick_right"]

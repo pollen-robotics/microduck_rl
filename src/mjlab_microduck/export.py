@@ -26,7 +26,6 @@ from mjlab.tasks.registry import list_tasks, load_env_cfg, load_rl_cfg, load_run
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from mjlab.utils.os import get_checkpoint_path, get_wandb_checkpoint_path
 from mjlab.utils.torch import configure_torch_backends
-from mjlab.utils.wrappers import VideoRecorder
 from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
 
 
@@ -41,10 +40,6 @@ class ExportConfig:
     motion_file: str | None = None
     num_envs: int | None = None
     device: str | None = None
-    video: bool = False
-    video_length: int = 200
-    video_height: int | None = None
-    video_width: int | None = None
     camera: int | str | None = None
     viewer: Literal["auto", "native", "viser"] = "auto"
 
@@ -69,7 +64,10 @@ def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str
 
     from mjlab_microduck.publish.manifest import git_provenance
 
-    out = {"task_id": task_id}
+    from mjlab_microduck import layout
+
+    # The observation layout's name: the daemon checks it against the network's shape.
+    out = {"task_id": task_id, "layout": layout.LAYOUT_NAME}
     if checkpoint_path is not None:
         out["checkpoint"] = str(_iteration_of(checkpoint_path))
         out["checkpoint_sha256"] = hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest()
@@ -219,28 +217,9 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
 
     if cfg.num_envs is not None:
         env_cfg.scene.num_envs = cfg.num_envs
-    if cfg.video_height is not None:
-        env_cfg.viewer.height = cfg.video_height
-    if cfg.video_width is not None:
-        env_cfg.viewer.width = cfg.video_width
-
-    render_mode = "rgb_array" if (TRAINED_MODE and cfg.video) else None
-    if cfg.video and DUMMY_MODE:
-        print(
-            "[WARN] Video recording with dummy agents is disabled (no checkpoint/log_dir)."
-        )
-    env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode=render_mode)
-
-    if TRAINED_MODE and cfg.video:
-        print("[INFO] Recording videos during play")
-        assert log_dir is not None  # log_dir is set in TRAINED_MODE block
-        env = VideoRecorder(
-            env,
-            video_folder=log_dir / "videos" / "play",
-            step_trigger=lambda step: step == 0,
-            video_length=cfg.video_length,
-            disable_logger=True,
-        )
+    # No rendering: export never steps the env (a `--video` flag copied from `play` recorded
+    # nothing). For a video use scripts/render_policy.py.
+    env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
 
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     if DUMMY_MODE:

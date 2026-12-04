@@ -9,6 +9,8 @@ import torch
 from typing import TYPE_CHECKING, Optional
 import mujoco
 
+from mjlab_microduck import layout as _layout
+
 from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.reward_manager import RewardManager as _RewardManager
@@ -145,6 +147,76 @@ try:
 except Exception as _e:  # pragma: no cover
     print(f"[mdp] Patch 5 NOT applied ({_e!r})")
 
+# Patch 6: legacy checkpoints (61-D obs -> 14 actions, before the 2026-12 mouth)
+# into a 65 -> 15 env. Extended on load, function-preserving (legacy_ckpt.py):
+# actor/critic inputs mapped per obs term (mouth columns get zero weights and a
+# neutral normalizer), a zero mouth output row, Adam moments extended alike. The
+# loaded policy therefore behaves exactly like the legacy one with the mouth
+# held at HOME; checked numerically before loading. Resumes and warm starts
+# (--agent.resume, --init-checkpoint, MICRODUCK_WARM_START=1) all go through here.
+try:
+    import tempfile as _tempfile
+
+    _prev_runner_load = _MjlabRunner.load
+
+    def _load_with_legacy_extension(self, path, *args, **kwargs):
+        from mjlab_microduck import legacy_ckpt as _lc
+
+        if not os.path.isfile(str(path)):
+            return _prev_runner_load(self, path, *args, **kwargs)
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+        if not isinstance(ck, dict) or "actor_state_dict" not in ck:
+            return _prev_runner_load(self, path, *args, **kwargs)
+        om = self.env.unwrapped.observation_manager
+        def _groups_map(groups):
+            dim, index = 0, []
+            for g in groups:
+                names = list(om.active_terms[g])
+                dims = [int(torch.tensor(d).prod()) for d in om.group_obs_term_dim[g]]
+                gdim, gidx = _lc.group_legacy_index(names, dims)
+                index += [dim + i for i in gidx]
+                dim += gdim
+            return dim, index
+        a_groups = list(self.alg.actor.obs_groups)
+        a_dim, _ = _groups_map(a_groups)
+        if not (_lc.is_legacy_actor(ck["actor_state_dict"]) and a_dim == _layout.OBS_LEN):
+            return _prev_runner_load(self, path, *args, **kwargs)
+        a_dim, a_idx = _groups_map(a_groups)
+        assert a_idx == _layout.legacy_obs_index(), "actor obs terms do not follow layout.py"
+        c_dim, c_idx = _groups_map(list(self.alg.critic.obs_groups))
+        c_old = ck["critic_state_dict"]["mlp.0.weight"].shape[1]
+        if len(c_idx) != c_old:
+            raise ValueError(f"legacy critic has {c_old} inputs, the mouth-less mapping of this env's critic gives "
+                             f"{len(c_idx)}: the critic obs terms changed beyond the mouth")
+        out_idx = _layout.legacy_action_index()
+        new = dict(ck)
+        new["actor_state_dict"] = _lc.extend_state_dict(ck["actor_state_dict"], a_dim, a_idx, _layout.ACTION_LEN, out_idx)
+        new["critic_state_dict"] = _lc.extend_state_dict(ck["critic_state_dict"], c_dim, c_idx)
+        ea = _lc.verify_extension(ck["actor_state_dict"], new["actor_state_dict"], a_idx, out_idx)
+        ec = _lc.verify_extension(ck["critic_state_dict"], new["critic_state_dict"], c_idx, None)
+        assert ea < 1e-4 and ec < 1e-4, (ea, ec)
+        if "optimizer_state_dict" in ck:
+            maps = {
+                tuple(ck["actor_state_dict"]["mlp.0.weight"].shape): lambda t: _lc._scatter_cols(t, a_dim, a_idx, 0.0),
+                (_layout.LEGACY_ACTION_LEN, ck["actor_state_dict"]["mlp.6.weight"].shape[1]):
+                    lambda t: _lc._scatter_rows(t, _layout.ACTION_LEN, out_idx, 0.0),
+                (_layout.LEGACY_ACTION_LEN,): lambda t: _lc._scatter_rows(t, _layout.ACTION_LEN, out_idx, 0.0),
+                tuple(ck["critic_state_dict"]["mlp.0.weight"].shape): lambda t: _lc._scatter_cols(t, c_dim, c_idx, 0.0),
+            }
+            assert len(maps) == 4, "actor/critic parameter shapes collide: cannot map the Adam moments by shape"
+            new["optimizer_state_dict"] = _lc.extend_optimizer_state(ck["optimizer_state_dict"], maps)
+        tmp = _tempfile.NamedTemporaryFile(suffix="_mouth_extended.pt", delete=False)
+        torch.save(new, tmp.name)
+        print(f"[mdp] Patch 6: LEGACY checkpoint {path} (61->14) extended to {a_dim}->{_layout.ACTION_LEN} "
+              f"(critic {c_old}->{c_dim}); function-preserving (max diff actor {ea:.1e}, critic {ec:.1e}); "
+              "mouth inputs ignored, mouth action 0 at start")
+        return _prev_runner_load(self, tmp.name, *args, **kwargs)
+
+    _MjlabRunner.load = _load_with_legacy_extension
+    print("[mdp] Patch 6 active: legacy 61->14 checkpoints are extended to the mouth layout on load")
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 6 NOT applied ({_e!r})")
+
 if TYPE_CHECKING:
     from mjlab.viewer.debug_visualizer import DebugVisualizer
 
@@ -161,17 +233,26 @@ def _servo_joint_ids(env: "ManagerBasedRlEnv", asset: Entity) -> list:
 
     All joint-index-based reward/event params in this module (``joint_indices``,
     ``target_overrides``, qpos-column math) are written against the canonical
-    14-servo layout. On models with extra unactuated joints — backlash hinges,
-    roller wheels, the jaw linkage, all named ``passive_*`` — the entity joint
-    array is wider and interleaved, so raw indices would select the wrong
-    joints. Index through this list to recover the servo-only view; on plain
-    models it is the identity.
+    15-servo layout of ``mjlab_microduck.layout`` (mouth at 9 since 2026-12).
+    On models with extra unactuated joints — backlash hinges, roller wheels,
+    all named ``passive_*`` — the entity joint array is wider and interleaved,
+    so raw indices would select the wrong joints. Index through this list to
+    recover the servo-only view; on plain models it is the identity.
+
+    The servo joints must be exactly ``layout.JOINT_NAMES`` in that order: every
+    index in the code base assumes it, so anything else is an error here rather
+    than silently wrong rewards.
     """
     cache = env.__dict__.setdefault("_servo_joint_ids_cache", {})
     key = id(asset)
     ids = cache.get(key)
     if ids is None:
-        ids, _ = asset.find_joints(r"^(?!passive_).*")
+        ids, names = asset.find_joints(r"^(?!passive_).*")
+        if tuple(names) != _layout.JOINT_NAMES:
+            raise ValueError(
+                f"servo joints {list(names)} != layout.JOINT_NAMES {list(_layout.JOINT_NAMES)}: "
+                "the joint-index layout (mjlab_microduck/layout.py) does not match this model"
+            )
         cache[key] = ids
     return ids
 
@@ -296,7 +377,7 @@ def reset_action_history(
     if hasattr(env, '_prev_leg_actions'):
         # Set to current action (or zero if no action yet)
         if hasattr(env, 'action_manager') and env.action_manager.action is not None:
-            leg_joint_indices = list(range(0, 5)) + list(range(9, 14))
+            leg_joint_indices = list(_layout.LEGS)
             env._prev_leg_actions[env_ids] = env.action_manager.action[env_ids][:, leg_joint_indices]
         else:
             env._prev_leg_actions[env_ids] = 0.0
@@ -304,7 +385,7 @@ def reset_action_history(
     # Reset neck action rate cache
     if hasattr(env, '_prev_neck_actions'):
         if hasattr(env, 'action_manager') and env.action_manager.action is not None:
-            neck_joint_indices = list(range(5, 9))
+            neck_joint_indices = list(_layout.NECK)
             env._prev_neck_actions[env_ids] = env.action_manager.action[env_ids][:, neck_joint_indices]
         else:
             env._prev_neck_actions[env_ids] = 0.0
@@ -312,7 +393,7 @@ def reset_action_history(
     # Reset leg action acceleration cache
     if hasattr(env, '_prev_leg_actions_for_acc'):
         if hasattr(env, 'action_manager') and env.action_manager.action is not None:
-            leg_joint_indices = list(range(0, 5)) + list(range(9, 14))
+            leg_joint_indices = list(_layout.LEGS)
             current_action = env.action_manager.action[env_ids][:, leg_joint_indices]
             env._prev_leg_actions_for_acc[env_ids] = current_action
             env._prev_prev_leg_actions_for_acc[env_ids] = current_action
@@ -323,7 +404,7 @@ def reset_action_history(
     # Reset neck action acceleration cache
     if hasattr(env, '_prev_neck_actions_for_acc'):
         if hasattr(env, 'action_manager') and env.action_manager.action is not None:
-            neck_joint_indices = list(range(5, 9))
+            neck_joint_indices = list(_layout.NECK)
             current_action = env.action_manager.action[env_ids][:, neck_joint_indices]
             env._prev_neck_actions_for_acc[env_ids] = current_action
             env._prev_prev_neck_actions_for_acc[env_ids] = current_action
@@ -400,7 +481,7 @@ def leg_action_rate_l2(
 ) -> torch.Tensor:
     """
     Penalize the rate of change of leg actions (action_t - action_{t-1}).
-    Leg joints are indices 0-4 and 9-13 (10 joints total).
+    Leg joints: layout.LEGS (10 joints).
 
     Args:
         env: The environment
@@ -410,7 +491,7 @@ def leg_action_rate_l2(
         Penalty tensor of shape (num_envs,)
     """
     # Get leg joint indices
-    leg_joint_indices = list(range(0, 5)) + list(range(9, 14))
+    leg_joint_indices = list(_layout.LEGS)
 
     # Get current and previous actions for leg joints only
     # Actions are stored in env (assuming the action is available)
@@ -419,7 +500,7 @@ def leg_action_rate_l2(
 
     # Get the joint position action
     actions = env.action_manager.action
-    if actions.shape[1] < 14:
+    if actions.shape[1] < _layout.N_JOINTS:
         return torch.zeros(env.num_envs, device=env.device)
 
     leg_actions = actions[:, leg_joint_indices]
@@ -449,14 +530,14 @@ def neck_action_rate_l2(
         Penalty tensor of shape (num_envs,)
     """
     # Get neck joint indices
-    neck_joint_indices = list(range(5, 9))
+    neck_joint_indices = list(_layout.NECK)
 
     # Get current and previous actions for neck joints only
     if not hasattr(env, 'action_manager'):
         return torch.zeros(env.num_envs, device=env.device)
 
     actions = env.action_manager.action
-    if actions.shape[1] < 14:
+    if actions.shape[1] < _layout.N_JOINTS:
         return torch.zeros(env.num_envs, device=env.device)
 
     neck_actions = actions[:, neck_joint_indices]
@@ -476,7 +557,7 @@ def leg_action_acceleration_l2(
 ) -> torch.Tensor:
     """
     Penalize leg action accelerations (action_t - 2*action_{t-1} + action_{t-2}).
-    Leg joints are indices 0-4 and 9-13 (10 joints total).
+    Leg joints: layout.LEGS (10 joints).
 
     Args:
         env: The environment
@@ -486,13 +567,13 @@ def leg_action_acceleration_l2(
         Penalty tensor of shape (num_envs,)
     """
     # Get leg joint indices
-    leg_joint_indices = list(range(0, 5)) + list(range(9, 14))
+    leg_joint_indices = list(_layout.LEGS)
 
     if not hasattr(env, 'action_manager'):
         return torch.zeros(env.num_envs, device=env.device)
 
     actions = env.action_manager.action
-    if actions.shape[1] < 14:
+    if actions.shape[1] < _layout.N_JOINTS:
         return torch.zeros(env.num_envs, device=env.device)
 
     leg_actions = actions[:, leg_joint_indices]
@@ -525,13 +606,13 @@ def neck_action_acceleration_l2(
         Penalty tensor of shape (num_envs,)
     """
     # Get neck joint indices
-    neck_joint_indices = list(range(5, 9))
+    neck_joint_indices = list(_layout.NECK)
 
     if not hasattr(env, 'action_manager'):
         return torch.zeros(env.num_envs, device=env.device)
 
     actions = env.action_manager.action
-    if actions.shape[1] < 14:
+    if actions.shape[1] < _layout.N_JOINTS:
         return torch.zeros(env.num_envs, device=env.device)
 
     neck_actions = actions[:, neck_joint_indices]
@@ -1564,7 +1645,7 @@ def neck_joint_vel_l2(
 
     # Get neck joint indices (neck_pitch, head_pitch, head_yaw, head_roll).
     # Servo view: passive_* joints (backlash, wheels) don't shift the indices.
-    neck_joint_indices = list(range(5, 9))
+    neck_joint_indices = list(_layout.NECK)
     joint_vel = _servo_joint_vel(env, asset)
     neck_joint_vel = joint_vel[:, neck_joint_indices]
 
@@ -1577,7 +1658,7 @@ def leg_joint_vel_l2(
 ) -> torch.Tensor:
     """
     Penalize leg joint velocities to encourage smoother, less dynamic motion.
-    Leg joints are indices 0-4 and 9-13 (10 joints total).
+    Leg joints: layout.LEGS (10 joints).
 
     Args:
         env: The environment
@@ -1588,9 +1669,9 @@ def leg_joint_vel_l2(
     """
     asset: Entity = env.scene[asset_cfg.name]
 
-    # Get leg joint indices (left hip-ankle: 0-4, right hip-ankle: 9-13).
+    # Get leg joint indices (layout.LEGS: left leg 0-4, right leg 10-14).
     # Servo view: passive_* joints (backlash, wheels) don't shift the indices.
-    leg_joint_indices = list(range(0, 5)) + list(range(9, 14))
+    leg_joint_indices = list(_layout.LEGS)
     joint_vel = _servo_joint_vel(env, asset)
     leg_joint_vel = joint_vel[:, leg_joint_indices]
 
@@ -1621,8 +1702,8 @@ def feet_flat_penalty(
     blade is asked to stay flat (so its wheels keep gripping). Without this gate
     the penalty punishes the recovery-foot lift a stride needs — it is minimised
     by keeping BOTH blades flat on the ground, i.e. the swizzle. Assumes the site
-    order (left, right) matches the sensor slot order (ankle_l_v1,
-    ankle_r_v1) — both left-first in this model.
+    order (left, right) matches the sensor slot order (ankle_left,
+    ankle_right) — both left-first in this model.
 
     Bug note: must normalize gravity PER ENV with dim=-1. Using torch.norm()
     without dim computes a scalar over all envs × 3 dims, making the vector
@@ -2693,8 +2774,15 @@ def upright_while_tall(
     height_low: float,
     height_high: float,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    command_name: str | None = None,
 ) -> torch.Tensor:
     """Linear upright reward weighted by a smoothstep on trunk z.
+
+    With ``command_name`` (a posture command), the reward is also scaled by
+    ``1 - alpha`` (alpha = the slewed blend, 1 = SIT): standing tall pays only
+    while standing is commanded. Height-only gating paid a robot that ignored
+    a sit command for staying tall (SS-1: 12 vs 2.8 per 8 s for the sitters),
+    one of the terms that let "refuse to sit" keep ~2/3 of the reward.
 
     Returns ``body_upright_linear * smoothstep((z - low)/(high - low))`` so the
     upright incentive is full while the robot is still standing tall, and
@@ -2713,6 +2801,8 @@ def upright_while_tall(
     )
     t = torch.clamp((z - height_low) / max(height_high - height_low, 1e-6), 0.0, 1.0)
     smooth = t * t * (3.0 - 2.0 * t)
+    if command_name is not None:
+        smooth = smooth * (1.0 - _posture_blend(env, command_name))
     return upright * smooth
 
 
@@ -3244,7 +3334,7 @@ def sample_mouth_payload(
 def apply_mouth_payload_force(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = SceneEntityCfg(
-        "robot", body_names=["jaw_soft"], site_names=["mouth_tip"]
+        "robot", body_names=["bottom_head_shell"], site_names=["mouth_tip"]
     ),
     command_name: str = "twist",
     hold_end: float = 0.35,
@@ -4024,8 +4114,8 @@ def joint_vel_l2_when_standing(
     total_speed = torch.norm(command[:, :2], dim=1) + torch.abs(command[:, 2])
     is_standing_cmd = (total_speed < command_threshold).float()
 
-    leg_indices = list(range(0, 5)) + list(range(9, 14))
-    joint_vel = asset.data.joint_vel[:, leg_indices]
+    leg_indices = list(_layout.LEGS)
+    joint_vel = _servo_joint_vel(env, asset)[:, leg_indices]  # servo view (backlash / wheels interleave)
     vel_sq = torch.sum(joint_vel ** 2, dim=-1)
 
     return is_standing_cmd * vel_sq
@@ -4573,6 +4663,38 @@ def randomize_servo_joints_uniform(
     pos[:, ids] = sample
     asset.write_joint_position_to_sim(pos, env_ids=env_ids)
     asset.write_joint_velocity_to_sim(torch.zeros_like(pos), env_ids=env_ids)
+
+
+def randomize_neck_start(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    offset_range: tuple = (0.6, 0.6, 1.5, 0.25),
+    prob: float = 1.0,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+):
+    """Start the neck/head joints (layout.NECK order: neck_pitch, head_pitch, head_yaw,
+    head_roll) away from HOME: with probability ``prob`` per env, each joint is offset
+    from its default by U(-r, r) (``offset_range`` [rad], clamped to the joint limits),
+    velocity zeroed. Episodic skills are triggered from a walk with the head wherever
+    the head command left it; the policy must cope with any head start.
+
+    Run it AFTER ``reset_robot_joints`` (which it overrides on the neck only)."""
+    asset: Entity = env.scene[asset_cfg.name]
+    servo = _servo_joint_ids(env, asset)
+    ids = torch.as_tensor([servo[i] for i in _layout.NECK], device=env.device, dtype=torch.long)
+    n = len(env_ids)
+    lim = torch.as_tensor(offset_range, device=env.device, dtype=torch.float32)
+    off = (torch.rand(n, len(ids), device=env.device) * 2.0 - 1.0) * lim
+    off = off * (torch.rand(n, 1, device=env.device) < prob).float()
+    target = asset.data.default_joint_pos[env_ids][:, ids] + off
+    jl = asset.data.joint_pos_limits[env_ids][:, ids]
+    target = torch.minimum(torch.maximum(target, jl[..., 0]), jl[..., 1])
+    pos = asset.data.joint_pos[env_ids].clone()
+    vel = asset.data.joint_vel[env_ids].clone()
+    pos[:, ids] = target
+    vel[:, ids] = 0.0
+    asset.write_joint_position_to_sim(pos, env_ids=env_ids)
+    asset.write_joint_velocity_to_sim(vel, env_ids=env_ids)
 
 
 def maybe_set_random_prone_orientation(
@@ -5341,7 +5463,11 @@ class UniformPoseCommand(CommandTerm):
         # was present).
         if self.cfg.zero_command_prob > 0.0:
             zero_mask = torch.rand(n, device=self.device) < self.cfg.zero_command_prob
-            self._command[env_ids[zero_mask]] = 0.0
+            if self.cfg.idle_value is None:
+                self._command[env_ids[zero_mask]] = 0.0
+            else:
+                self._command[env_ids[zero_mask]] = torch.tensor(
+                    self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
 
 
 @dataclass(kw_only=True)
@@ -5349,8 +5475,10 @@ class UniformPoseCommandCfg(CommandTermCfg):
     """Per-dim uniform ranges; builds a UniformPoseCommand."""
     # Tuple of (lo, hi) per dim. Length defines the command dim.
     ranges: tuple[tuple[float, float], ...] = ()
-    # Probability that a resample yields the exact all-zero command.
+    # Probability that a resample yields the exact idle command: all zeros, or
+    # `idle_value` when set (the mouth idles CLOSED, -5 deg, not at HOME).
     zero_command_prob: float = 0.0
+    idle_value: tuple[float, ...] | None = None
 
     def build(self, env: ManagerBasedRlEnv) -> "UniformPoseCommand":
         return UniformPoseCommand(self, env)
@@ -5576,6 +5704,89 @@ def head_pose_tracking(
             -(err / fine_std) ** 2
         )
     return per_joint.mean(dim=-1)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Mouth (2026-12): the mouth is a policy joint with its own command slot, the
+# LAST obs column (layout.OBS["mouth"]). The runtime writes the mouth target
+# there (talking, emotions) and the policy moves the mouth while keeping its
+# balance. Every env of the policy family calls add_mouth_command right after
+# its body_command obs term, so the 65-D layout holds everywhere.
+# ─────────────────────────────────────────────────────────────────────────────
+
+MOUTH_CMD_RESAMPLE_S = (0.1, 2.0)  # syllable-fast changes as well as held open/closed
+MOUTH_ZERO_PROB = 0.2              # exact idle = CLOSED (-5 deg): what the daemon commands when nobody
+                                   # drives the mouth; by design it squeezes what the mouth holds
+# Control experiments: MICRODUCK_MOUTH_FROZEN=1 pins the mouth command at HOME (the obs
+# slot stays, so the 65-D layout and checkpoints are unchanged; the tracking reward then
+# just holds the mouth at HOME). Isolates "training the mouth" from everything else.
+MOUTH_FROZEN_ENV = "MICRODUCK_MOUTH_FROZEN"
+
+
+def mouth_tracking(
+    env: ManagerBasedRlEnv,
+    command_name: str = "mouth",
+    std: float = 0.15,
+    fine_std: float | None = None,
+    fine_weight: float = 0.5,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Gaussian reward for the mouth matching its commanded angle (delta from HOME).
+
+    Measured like head_pose_tracking: on backlash models the output side
+    (mouth + passive_mouth_backlash), which is what the encoder obs reports.
+    std 0.15 rad: the travel is 0.61 rad, so far commands still give gradient.
+    `fine_std` blends in a narrow Gaussian, as head_pose_tracking does: with the
+    wide one alone a 5 deg error still pays 70 %, and VS-1 (2026-12) flapped its
+    jaw +-6 deg with the gait under a constant command, on the robot too.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)[:, 0]
+    if not hasattr(env, "_mouth_ids"):
+        name_to_id = {n: i for i, n in enumerate(asset.joint_names)}
+        env._mouth_ids = (name_to_id[_layout.MOUTH_NAME], name_to_id.get(f"passive_{_layout.MOUTH_NAME}_backlash"))
+    j, bl = env._mouth_ids
+    measured = asset.data.joint_pos[:, j] + (asset.data.joint_pos[:, bl] if bl is not None else 0.0)
+    err = measured - asset.data.default_joint_pos[:, j] - cmd
+    r = torch.exp(-(err / std) ** 2)
+    if fine_std is not None:
+        r = (1.0 - fine_weight) * r + fine_weight * torch.exp(-(err / fine_std) ** 2)
+    return r
+
+
+MOUTH_FINE_STD = 0.035  # rad (2 deg): prices the gait-coupled jaw flapping (VS-1, 2026-12)
+
+
+def add_mouth_command(cfg, reward_weight: float = 1.0, std: float = 0.15,
+                      fine_std: float | None = MOUTH_FINE_STD) -> None:
+    """Mouth command + its obs slot (appended LAST to actor and critic) + tracking reward.
+
+    Call right after the env's body_command obs term: the obs layout is
+    [..., twist, head_pose, body_pose, mouth] (layout.OBS). Ranges are the full
+    mouth travel from step 0 (no curriculum: a plain resume stays valid).
+    """
+    from mjlab.managers import ObservationTermCfg
+    from mjlab.envs.mdp import generated_commands
+
+    frozen = os.environ.get(MOUTH_FROZEN_ENV, "") not in ("", "0")
+    cfg.commands["mouth"] = UniformPoseCommandCfg(
+        resampling_time_range=MOUTH_CMD_RESAMPLE_S,
+        ranges=((0.0, 0.0),) if frozen else
+               ((_layout.MOUTH_CLOSED - _layout.MOUTH_HOME, _layout.MOUTH_OPEN - _layout.MOUTH_HOME),),
+        zero_command_prob=1.0 if frozen else MOUTH_ZERO_PROB,
+        idle_value=None if frozen else (_layout.MOUTH_CLOSED - _layout.MOUTH_HOME,),
+    )
+    if frozen:
+        print(f"[mdp] {MOUTH_FROZEN_ENV}=1: mouth command pinned at HOME (control experiment)")
+    for group in ("actor", "critic"):
+        if group in cfg.observations:
+            cfg.observations[group].terms["mouth_command"] = ObservationTermCfg(
+                func=generated_commands, params={"command_name": "mouth"},
+            )
+    cfg.rewards["mouth_tracking"] = RewardTermCfg(
+        func=mouth_tracking, weight=reward_weight,
+        params={"command_name": "mouth", "std": std, "fine_std": fine_std},
+    )
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -6781,12 +6992,24 @@ def posture_pose_match(
     joint_indices: list,
     std: float = 0.5,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    reduce: str = "mean",
 ) -> torch.Tensor:
-    """Gaussian pose-match against the commanded posture's target pose."""
+    """Gaussian pose-match against the commanded posture's target pose.
+
+    reduce="mean": one Gaussian per joint, averaged. Joints that barely differ
+    between the two poses pay whatever the robot does: standing legs score 0.60
+    against the SIT target (only knees and ankles differ).
+    reduce="rms": one Gaussian on the mean squared error — standing legs score
+    0.13 against the SIT target, a perfect pose still 1.
+    """
     asset = env.scene[asset_cfg.name]
     _, target = _posture_targets(env, asset, command_name, sit_overrides)
     joint_pos = _servo_joint_pos(env, asset)[:, joint_indices]
     target = target[:, joint_indices]
+    if reduce == "rms":
+        return torch.exp(-(((joint_pos - target) / std) ** 2).mean(dim=-1))
+    if reduce != "mean":
+        raise ValueError(f"posture_pose_match: unknown reduce {reduce!r}")
     return torch.exp(-((joint_pos - target) / std) ** 2).mean(dim=-1)
 
 
@@ -7175,12 +7398,14 @@ _ROULADE_HEAD_SENSOR = "head_ground_contact"
 _HEAD_LATCH_LO = math.radians(20.0)
 _HEAD_LATCH_HI = math.radians(170.0)
 
-# Head-top axis in jaw_soft's LOCAL frame (measured empirically 2026-08-13:
-# world-up expressed in jaw_soft's frame with the robot settled at HOME).
+# Head-top axis in the head body's LOCAL frame. Measured empirically 2026-08-13 as
+# world-up in jaw_soft's frame with the robot settled at HOME = (0.882, 0, 0.471);
+# the 2026-12 model's head body is bottom_head_shell, whose frame is jaw_soft's
+# rotated by a fixed (x, y) -> (-y, x) — same physical axis, re-expressed below.
 # The latch requires this axis to point DOWN at contact — "the flat top of
 # the head on the floor", not the face or the side of the shell (run-5 fix:
 # the run-4 policy rolled over the shoulder, which still touched jaw_soft).
-_HEAD_TOP_AXIS = (0.882, 0.0, 0.471)
+_HEAD_TOP_AXIS = (0.0, -0.882, 0.471)
 # dot(top_axis_world, -z) threshold. Measured landmarks (trunk pitched 110°):
 # passive face-plant (neck at HOME) reads +0.6, full chin-tuck (neck_pitch −1,
 # head_pitch +1) reads −0.99 — 0.3 accepts partial tucks while staying far
@@ -7206,7 +7431,7 @@ def _lateral_axis_z(quat: torch.Tensor) -> torch.Tensor:
 def _head_top_down(env: ManagerBasedRlEnv, asset: Entity) -> torch.Tensor:
     """True where the head-top axis points at the floor (dot with -z > min)."""
     if not hasattr(env, "_roulade_head_body_id"):
-        ids, _ = asset.find_bodies("jaw_soft")
+        ids, _ = asset.find_bodies("bottom_head_shell")
         env._roulade_head_body_id = ids[0]
     q = asset.data.body_link_quat_w[:, env._roulade_head_body_id]
     w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]

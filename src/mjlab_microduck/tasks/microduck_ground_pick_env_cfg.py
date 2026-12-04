@@ -84,6 +84,7 @@ from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 
+from mjlab_microduck import layout as _layout
 from mjlab_microduck.robot.microduck_constants import MICRODUCK_GROUND_PICK_ROBOT_CFG
 from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks.microduck_velocity_env_cfg import (
@@ -142,7 +143,7 @@ def make_microduck_ground_pick_env_cfg(play: bool = False, rough: bool = False) 
     # the policy from slamming the head into the ground during the approach.
     head_impact_cfg = ContactSensorCfg(
         name="head_impact_contact",
-        primary=ContactMatch(mode="subtree", pattern="neck", entity="robot"),
+        primary=ContactMatch(mode="subtree", pattern="cable_guide", entity="robot"),  # neck subtree (2026-09 name: neck)
         secondary=ContactMatch(mode="body", pattern="terrain"),
         fields=("force",),
         reduce="netforce",
@@ -218,7 +219,7 @@ def make_microduck_ground_pick_env_cfg(play: bool = False, rough: bool = False) 
     # joints are no longer part of the articulation, so joint_pos is the clean
     # 14-joint layout: 0-4 left leg, 5-8 neck/head, 9-13 right leg. (Was the old
     # 16-joint layout [0-4, 11-15] with passive_1/passive_2 at 9,10.)
-    _LEG_JOINTS = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
+    _LEG_JOINTS = list(_layout.LEGS)  # servo view, layout.py
     cfg.rewards["ground_pick_return_pose_legs"] = RewardTermCfg(
         func=microduck_mdp.ground_pick_return_pose_phased,
         weight=6.0,  # 4->6 : renforce l'extension des jambes au relever
@@ -234,7 +235,7 @@ def make_microduck_ground_pick_env_cfg(play: bool = False, rough: bool = False) 
     # Return phase — neck/head (joints 5-8): tight std to prevent backward overshoot
     # and head-body collision (head geoms have no collision mesh, so self_collisions
     # can't catch it — the pose reward is the only guard).
-    _NECK_JOINTS = [5, 6, 7, 8]
+    _NECK_JOINTS = list(_layout.NECK)
     cfg.rewards["ground_pick_return_pose_neck"] = RewardTermCfg(
         func=microduck_mdp.ground_pick_return_pose_phased,
         weight=6.0,
@@ -286,7 +287,7 @@ def make_microduck_ground_pick_env_cfg(play: bool = False, rough: bool = False) 
         weight=0.0,
         params={
             "asset_cfg": SceneEntityCfg(
-                "robot", body_names=["jaw_soft"], site_names=["mouth_tip"]
+                "robot", body_names=["bottom_head_shell"], site_names=["mouth_tip"]
             ),
             "command_name": "twist",
             "hold_end": HOLD_END,
@@ -454,6 +455,9 @@ def make_microduck_ground_pick_env_cfg(play: bool = False, rough: bool = False) 
         cfg.observations[group].terms["body_command"] = ObservationTermCfg(
             func=microduck_mdp.zero_command_padding, params={"dim": 6},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # ── Command: cyclic phase encoding ────────────────────────────────────────
     command: UniformVelocityCommandCfg = cfg.commands["twist"]

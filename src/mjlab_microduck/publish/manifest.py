@@ -21,10 +21,21 @@ from typing import Any, Literal
 
 SCHEMA_VERSION = 2
 # `duck_ipc_proto`: the daemon refuses a policy whose manifest disagrees with these, and refuses
-# at load a network whose graph does. 61 = 48 proprioception + 13 command; 14 = the servos.
-MODEL_API = 1
-OBS_LEN = 61
-ACTION_LEN = 14
+# at load a network whose graph does. Two families (layout.py):
+#   65 -> 15 (2026-12): 51 proprioception (15 joints incl. the mouth) + 13 command + mouth command;
+#   61 -> 14 (legacy):  48 proprioception (14 joints, no mouth) + 13 command.
+# The daemon tells them apart by the network's shape and holds the mouth itself under a legacy one.
+# The daemon's model API (updater-design.md §5.5): 1 feed-forward 61 -> 14, 2 recurrent state,
+# 3 the mouth family. A manifest declares what its network needs, so a daemon from before the
+# mouth family refuses a 65 -> 15 policy as "update the daemon first", not on its width.
+MODEL_API = 3          # the newest this repo publishes
+MOUTH_MODEL_API = 3
+LEGACY_MODEL_API = 1
+OBS_LEN = 65
+ACTION_LEN = 15
+LEGACY_OBS_LEN = 61
+LEGACY_ACTION_LEN = 14
+SHAPES = ((OBS_LEN, ACTION_LEN), (LEGACY_OBS_LEN, LEGACY_ACTION_LEN))
 ROBOT: dict[str, Any] = {"model": "microduck", "hw_rev": 1, "servos": "xl330", "control_hz": 50}
 
 # The one `.onnx` a repo carries. The daemon takes the sole `.onnx` in a repo and refuses several.
@@ -105,6 +116,8 @@ def build_manifest(
     command_help: dict[str, Any] | None = None,
     training: dict[str, Any] | None = None,
     eval: dict[str, Any] | None = None,
+    obs_len: int = OBS_LEN,
+    action_len: int = ACTION_LEN,
 ) -> dict[str, Any]:
     """A single-policy manifest the daemon loads without surprises.
 
@@ -153,14 +166,19 @@ def build_manifest(
         "head": "unused (zeros)",
         "body": "unused (zeros)",
     }
+    if (obs_len, action_len) not in SHAPES:
+        raise ManifestError(f"{obs_len} -> {action_len} is not a microduck policy shape {SHAPES}")
+    if obs_len == OBS_LEN:
+        command["mouth"] = "mouth angle [rad from HOME, -0.087 closed .. 0.524 open], last observation column"
+
     if command_help:
         command.update(command_help)
 
     manifest: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
-        "model_api": MODEL_API,
-        "obs_len": OBS_LEN,
-        "action_len": ACTION_LEN,
+        "model_api": model_api_for(obs_len),
+        "obs_len": obs_len,
+        "action_len": action_len,
         "robot": dict(ROBOT),
         "name": name,
         "kind": kind,
@@ -198,12 +216,17 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
                 raise ManifestError("every set entry needs a `file`")
             validate_manifest({k: v for k, v in entry.items() if k != "file"})
         return
-    if (obs := manifest.get("obs_len")) is not None and obs != OBS_LEN:
-        raise ManifestError(f"obs_len {obs}: this robot builds {OBS_LEN}")
-    if (act := manifest.get("action_len")) is not None and act != ACTION_LEN:
-        raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN}")
+    obs, act = manifest.get("obs_len"), manifest.get("action_len")
+    if obs is not None and obs not in (o for o, _ in SHAPES):
+        raise ManifestError(f"obs_len {obs}: this robot builds {OBS_LEN} (or legacy {LEGACY_OBS_LEN})")
+    if act is not None and act not in (a for _, a in SHAPES):
+        raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN} (or legacy {LEGACY_ACTION_LEN})")
+    if obs is not None and act is not None and (obs, act) not in SHAPES:
+        raise ManifestError(f"{obs} -> {act}: not a microduck policy shape {SHAPES}")
     if (api := manifest.get("model_api")) is not None and api > MODEL_API:
         raise ManifestError(f"model_api {api}: this repo targets {MODEL_API}")
+    if api is not None and obs == OBS_LEN and api < MOUTH_MODEL_API:
+        raise ManifestError(f"model_api {api}: a {OBS_LEN} -> {ACTION_LEN} (mouth family) policy needs {MOUTH_MODEL_API}")
     model = (manifest.get("robot") or {}).get("model")
     if model is not None and model.lower() != ROBOT["model"]:
         raise ManifestError(f"robot.model {model!r}: this is a {ROBOT['model']} policy repo")
@@ -265,18 +288,38 @@ def inspect_onnx(path: Path) -> OnnxShape:
     )
 
 
+def model_api_for(obs_len: int) -> int:
+    """The model API a feed-forward network of this input width needs."""
+    return MOUTH_MODEL_API if obs_len == OBS_LEN else LEGACY_MODEL_API
+
+
+def onnx_layout(path: Path) -> str | None:
+    """The observation layout name the export wrote into the ONNX metadata, if any."""
+    import onnx
+
+    model = onnx.load(str(path), load_external_data=False)
+    return next((p.value for p in model.metadata_props if p.key == "layout"), None)
+
+
 def check_onnx(path: Path) -> OnnxShape:
-    """Refuse a file the daemon would refuse at load: wrong widths, or one that is not 61 -> 14."""
+    """Refuse a file the daemon would refuse at load: a shape that is not 65 -> 15 (or legacy 61 -> 14)."""
     if not path.exists():
         raise ManifestError(f"{path}: no such file")
     shape = inspect_onnx(path)
-    if shape.obs_len != OBS_LEN:
+    if (shape.obs_len, shape.action_len) not in SHAPES:
         raise ManifestError(
-            f"{path.name}: observation width is {shape.obs_len}, the robot builds {OBS_LEN} "
-            "(a 51-D policy is the legacy 3-value-command family, which the daemon refuses)"
+            f"{path.name}: {shape.obs_len} -> {shape.action_len}, the robot builds {OBS_LEN} -> {ACTION_LEN} "
+            f"(or legacy {LEGACY_OBS_LEN} -> {LEGACY_ACTION_LEN}; a 51-D policy is the older 3-value-command "
+            "family, which the daemon refuses)"
         )
-    if shape.action_len != ACTION_LEN:
-        raise ManifestError(f"{path.name}: {shape.action_len} actions, the robot has {ACTION_LEN}")
+    from mjlab_microduck import layout as _layout
+
+    tag = onnx_layout(path)
+    if tag and (shape.obs_len, tag) != (OBS_LEN, _layout.LAYOUT_NAME):
+        raise ManifestError(
+            f"{path.name}: layout {tag!r} for {shape.obs_len} -> {shape.action_len}; the daemon runs "
+            f"{_layout.LAYOUT_NAME!r} at {OBS_LEN} -> {ACTION_LEN} (and untagged legacy networks)"
+        )
     return shape
 
 
@@ -303,7 +346,8 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
         # Feed the action back into the last-action slots and jitter the rest, the way an
         # observation evolves on the robot; enough to leave the zero point.
         obs = rng.normal(0.0, 0.05, size=obs.shape).astype(np.float32)
-        obs[0, -ACTION_LEN - 13 : -13] = np.clip(out[0], -1, 1)
+        lo = 6 + 2 * shape.action_len  # last-action block: after gravity/ang-vel and joint pos/vel
+        obs[0, lo : lo + shape.action_len] = np.clip(out[0], -1, 1)
     spread = float(np.std(np.stack(outputs)))
     if spread == 0.0:
         raise ManifestError(f"{path.name}: the network's output never changes; is it a real policy?")
@@ -316,10 +360,15 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
 def install_commands(manifest: dict[str, Any], repo_id: str) -> str:
     """The `robotctl` lines that put this policy on a robot — one story per shape.
 
-    Episodic: a skill, length from the manifest. Perpetual with `unwind_s`: a held pose the owner
+    Episodic for a built-in slot: loaded into that slot. Other episodic: a skill, length from the manifest. Perpetual with `unwind_s`: a held pose the owner
     runs as a skill with `--hold`. Perpetual without: a gait, loaded into a slot.
     """
     name = manifest["name"]
+    slot = manifest.get("slot")
+    if manifest["kind"] == "episodic" and slot:
+        # A one-shot made for a built-in slot (kick_left, kick_right, roulade, ground_pick):
+        # replace what that slot runs, so the app's button and `robot do <slot>` use it.
+        return f"sudo robotctl policy load {slot} {repo_id}\nrobotctl robot do {slot}"
     if manifest["kind"] == "episodic":
         return f"sudo robotctl policy add {name} {repo_id}\nrobotctl robot do {name}"
     if manifest.get("unwind_s") is not None:
@@ -376,7 +425,8 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
         description,
         "",
         f"A **{kind}** policy for the [microduck](https://github.com/pollen-robotics/microduck) "
-        f"({OBS_LEN}-D observation, {ACTION_LEN} actions, {ROBOT['control_hz']} Hz). {timing}",
+        f"({manifest.get('obs_len', OBS_LEN)}-D observation, {manifest.get('action_len', ACTION_LEN)} actions, "
+        f"{ROBOT['control_hz']} Hz). {timing}",
         "",
         "## Run it on a robot",
         "",
@@ -390,6 +440,15 @@ def render_readme(manifest: dict[str, Any], repo_id: str, base_model: str | None
     ]
     if base_model:
         lines += ["", f"A remix of [{base_model}](https://huggingface.co/{base_model})."]
+    command = manifest.get("command") or {}
+    described = {k: command[k] for k in ("twist", "head", "body", "mouth")
+                 if isinstance(command.get(k), str) and command[k] != "unused (zeros)"}
+    if described:
+        lines += ["", "## Commands", ""]
+        lines += [f"- **{k}**: {v}" for k, v in described.items()]
+    if manifest.get("eval"):
+        lines += ["", "## Evaluation", ""]
+        lines += [f"- **{k}**: {v}" for k, v in manifest["eval"].items()]
     if training:
         lines += ["", "## Training", ""]
         for key in ("task_id", "repo", "branch", "commit", "run", "checkpoint", "exported", "bundle"):

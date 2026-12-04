@@ -96,18 +96,20 @@ MIDROLL_OMEGA_RANGE = (0.0, 3.0)   # rad/s forward momentum at spawn
 # reset) + CHIN TUCK (run-5: neck_pitch −1 / head_pitch +1 puts the flat head
 # top squarely on the floor — measured axis_z −0.99 vs +0.6 for the passive
 # face-plant; the head-top latch requires this, so mid-roll spawns must
-# demonstrate the tucked configuration). Servo-index keyed; mid-roll spawns
-# lerp HOME→tuck by a per-env factor.
-TUCK_OVERRIDES = {
-    2:  -1.15,  # left  hip_pitch
-    3:   1.25,  # left  knee
-    4:   1.05,  # left  ankle
-    5:  -1.0,   # neck_pitch  (chin tuck)
-    6:   1.0,   # head_pitch  (chin tuck)
-    11:  1.15,  # right hip_pitch
-    12: -1.25,  # right knee
-    13: -1.05,  # right ankle
-}
+# demonstrate the tucked configuration). Keyed by joint name (layout.by_name);
+# mid-roll spawns lerp HOME→tuck by a per-env factor.
+from mjlab_microduck import layout as _layout
+
+TUCK_OVERRIDES = _layout.by_name({
+    "left_hip_pitch":  -1.15,
+    "left_knee":        1.25,
+    "left_ankle":       1.05,
+    "neck_pitch":      -1.0,   # chin tuck
+    "head_pitch":       1.0,   # chin tuck
+    "right_hip_pitch":  1.15,
+    "right_knee":      -1.25,
+    "right_ankle":     -1.05,
+})
 
 # Rotation thresholds (rad) for the state-based gates.
 LANDING_GATE_LO = math.radians(260.0)
@@ -115,8 +117,8 @@ LANDING_GATE_HI = math.radians(330.0)
 RISE_GATE_LO    = math.radians(180.0)
 RISE_GATE_HI    = math.radians(260.0)
 
-_LEG_JOINTS  = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13]
-_NECK_JOINTS = [5, 6, 7, 8]
+_LEG_JOINTS  = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS = list(_layout.NECK)
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
@@ -176,7 +178,7 @@ def make_microduck_roulade_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     # _update_roulade_accum reads it for the over-the-head latch.
     head_ground_cfg = ContactSensorCfg(
         name="head_ground_contact",
-        primary=ContactMatch(mode="body", pattern="jaw_soft", entity="robot"),
+        primary=ContactMatch(mode="body", pattern=r"^(bottom_head_shell|jaw)$", entity="robot"),  # head (2026-09: jaw_soft, jaw merged in)
         secondary=ContactMatch(mode="body", pattern="terrain"),
         fields=("found",),
         reduce="none",
@@ -487,6 +489,9 @@ def make_microduck_roulade_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         cfg.observations[group].terms["body_command"] = ObservationTermCfg(
             func=microduck_mdp.zero_command_padding, params={"dim": 6},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # ── Command: tiny noise around zero (kept for obs-shape parity) ──────────
     command = cfg.commands["twist"]

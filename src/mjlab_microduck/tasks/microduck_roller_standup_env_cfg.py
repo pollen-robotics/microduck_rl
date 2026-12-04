@@ -41,6 +41,7 @@ from mjlab.managers import (
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.rl import RslRlModelCfg, RslRlOnPolicyRunnerCfg
 
+from mjlab_microduck import layout as _layout
 from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks.microduck_velocity_rollers_env_cfg import (
     make_microduck_velocity_rollers_env_cfg,
@@ -92,23 +93,16 @@ def _resolve_play_face_up():
         return PLAY_FACE_UP
 
 # ── Indices de joints — les roues passives sont INTERCALÉES ───────────────────
-# Ordre réel du modèle rollers (18 joints après le free-joint), vérifié dans
-# MuJoCo via get_walk_rollers_spec().compile() :
-#   0-4   left_hip_yaw, left_hip_roll, left_hip_pitch, left_knee, left_ankle
-#   5-6   passive_LF_wheel, passive_LR_wheel
-#   7-10  neck_pitch, head_pitch, head_yaw, head_roll
-#   11-15 right_hip_yaw, right_hip_roll, right_hip_pitch, right_knee, right_ankle
-#   16-17 passive_RF_wheel, passive_RR_wheel
-# Le standup utilise [0-4, 9-13] / [5-8] : ce sont les indices du modèle SANS
-# roues, ils ne valent PAS ici. Verrouillé par tests/test_roller_standup_cfg.py.
-#
-# Seul _LEG_JOINTS est consommé (par les récompenses de pose). _NECK_JOINTS et
-# _WHEEL_JOINTS servent à la documentation et au test d'indices : le cou est
-# résolu par NOM (neck_joint_pos_l2 appelle find_joints(r".*(neck|head).*") à
-# chaque pas) et les roues par la regex ^passive_.*.
-_LEG_JOINTS   = [0, 1, 2, 3, 4, 11, 12, 13, 14, 15]
-_NECK_JOINTS  = [7, 8, 9, 10]
-_WHEEL_JOINTS = [5, 6, 16, 17]
+# Indices des joints en VUE SERVO (layout.py, mouth en 9 depuis 2026-12) : les
+# récompenses de pose (pose_target_match, pose_l1_penalty, standing_composite_score)
+# indexent _servo_joint_pos, où les roues passive_* n'apparaissent pas. (Avant 2026-12
+# ce fichier utilisait les indices bruts du modèle à roues — faux dans la vue servo.)
+# _WHEEL_JOINTS reste en indices BRUTS du modèle rollers (doc + test) :
+#   0-4 jambe gauche, 5-6 passive_LF/LR_wheel, 7-10 cou/tête, 11 mouth,
+#   12-16 jambe droite, 17-18 passive_RF/RR_wheel. Verrouillé par tests/test_roller_standup_cfg.py.
+_LEG_JOINTS   = list(_layout.LEGS)  # servo view, layout.py
+_NECK_JOINTS  = list(_layout.NECK)
+_WHEEL_JOINTS = [5, 6, 17, 18]
 
 # Récompenses de PATINAGE de l'env roller : aucun sens quand on est par terre.
 # feet_flat : les lames ne sont PAS à plat pendant la montée → combattrait le geste.

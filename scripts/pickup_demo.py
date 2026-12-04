@@ -78,7 +78,7 @@ class Demo:
         self.gyro_adr = m.sensor_adr[m.sensor("imu_ang_vel").id]
         self.eq = m.equality("pickup_hand_weld").id
         self.eq_head = m.equality("pickup_hand_weld_head").id
-        self.head = m.body("jaw_soft").id
+        self.head = m.body("bottom_head_shell").id
         self.mocap = m.body_mocapid[m.body("pickup_hand").id]
         self.lfoot = [g for g in range(m.ngeom) if "foot" in (m.geom(g).name or "")]
         self.mass = float(m.body_subtreemass[0])

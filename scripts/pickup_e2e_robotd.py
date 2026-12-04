@@ -46,7 +46,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 m, d = world.model, world.data
 eq = m.equality("pickup_hand_weld").id
 eq_head = m.equality("pickup_hand_weld_head").id
-head = m.body("jaw_soft").id
+head = m.body("bottom_head_shell").id
 mocap = m.body_mocapid[m.body("pickup_hand").id]
 trunk = m.body("trunk_base").id
 feet = {m.geom("left_foot_collision").id, m.geom("right_foot_collision").id}

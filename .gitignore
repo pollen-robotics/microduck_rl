@@ -38,3 +38,7 @@ backup_onnx/
 logdir/.claude/
 logdir/
 logdir/.claude/worktrees/
+src/mjlab_microduck/robot/microduck_bak/
+src/mjlab_microduck/robot/microduck_fullexport/
+.DS_Store
+media/

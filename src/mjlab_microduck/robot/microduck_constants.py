@@ -64,7 +64,9 @@ def get_walk_rollers_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(MICRODUCK_GROUNDCONTACT_ROLLERS_XML))
 
 
-SERVO_MESH_NAME = "xl330"
+# XL330 housing meshes: "xl330" up to the 2026-09 export; the 2026-12 final
+# export names them by gear type, "xl330_pg" (plastic) / "xl330_mg" (metal).
+SERVO_MESH_NAMES = ("xl330", "xl330_pg", "xl330_mg")
 SERVO_GEOM_SUFFIX = "_servo_collision"
 
 
@@ -80,7 +82,7 @@ def name_servo_collision_geoms(spec: mujoco.MjSpec) -> mujoco.MjSpec:
     """
     counts: dict[str, int] = {}
     for geom in spec.geoms:
-        if geom.meshname != SERVO_MESH_NAME or (geom.contype == 0 and geom.conaffinity == 0):
+        if geom.meshname not in SERVO_MESH_NAMES or (geom.contype == 0 and geom.conaffinity == 0):
             continue
         body = geom.parent.name
         k = counts.get(body, 0)
@@ -135,6 +137,10 @@ HOME_FRAME = EntityCfg.InitialStateCfg(
         r".*head_pitch.*": 0.3491,
         r".*head_yaw.*": 0.0,
         r".*head_roll.*": 0.0,
+        # Mouth (a policy joint since 2026-12): HOME = 0, the daemon's default
+        # (duck-control DEFAULT_POSITION). Anchored: passive_mouth_backlash must
+        # not match (BACKLASH_HOME_FRAME pins backlash joints first anyway).
+        r"^mouth$": 0.0,
     },
     joint_vel={".*": 0.0},
 )

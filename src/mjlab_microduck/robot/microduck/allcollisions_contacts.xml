@@ -1,10 +1,23 @@
 <!-- allcollisions-only contact excludes (this file is listed in
-     config_mjcf_allcollisions.json additional_xml, not in the other variants:
-     the geoms involved carry no collision class anywhere else).
-     The jaw closed-loop linkage positions the jaw/bottom_head_shell meshes
-     (merged into the jaw_soft body) 2-4.5mm inside the neck_pitch bracket and
-     its bearing in EVERY pose - a permanent phantom self-contact, measured at
-     the INIT/STAND/SIT keyframes on the 2026-09 export. -->
+     config_mjcf_allcollisions.json additional_xml).
+
+     MuJoCo collides meshes as their CONVEX HULLS. Measured on the 2026-12 final
+     export (robot in the air, INIT/STAND/SIT/FOLD keyframes, mouth -5/0/+30 deg),
+     these pairs touch in EVERY pose, i.e. hull artefacts, not real contacts:
+       - neck_pitch  / bottom_head_shell  3.5 mm (the U bracket's hull swallows the
+                                          head shell; was neck_pitch / jaw_soft on
+                                          the 2026-09 export, same artefact)
+       - neck_pitch  / jaw                1.6-8 mm
+       - yaw_bearing_surface / jaw        3-21 mm (the U-shaped jaw's hull encloses
+                                          the head-yaw assembly)
+       - cable_guide / jaw                ~2 mm at STAND with the mouth open, a pose
+                                          the real robot holds (talking) without
+                                          touching anything
+     Real contacts of the jaw with the trunk shells (head folded down, mouth open)
+     are kept. Parent/child pairs are already filtered by MuJoCo. -->
 <contact>
-    <exclude body1="neck_pitch" body2="jaw_soft"/>
+    <exclude body1="neck_pitch" body2="bottom_head_shell"/>
+    <exclude body1="neck_pitch" body2="jaw"/>
+    <exclude body1="yaw_bearing_surface" body2="jaw"/>
+    <exclude body1="cable_guide" body2="jaw"/>
 </contact>
