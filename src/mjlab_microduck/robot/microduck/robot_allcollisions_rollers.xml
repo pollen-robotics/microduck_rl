@@ -484,7 +484,7 @@
               <site group="3" name="head_camera" pos="-0 -0.0156 -0.0584" quat="0.5 0.5 0.5 -0.5"/>
               <camera name="head_camera" pos="-0 -0.0156 -0.0584" quat="0 0 -1 0"/>
               <!-- Frame tof -->
-              <site group="3" name="tof" pos="0.024 -0.0156032 -0.0686912" quat="0.50865 0.491198 0.491198 -0.50865"/>
+              <site group="3" name="tof" pos="0.024 -0.0156032 -0.0686912" quat="0.5 0.5 0.5 -0.5"/>
               <!-- Frame mouth_tip -->
               <site group="3" name="mouth_tip" pos="-0 0.00819346 -0.0757517" quat="0.497814 0.502177 0.502177 -0.497814"/>
               <!-- Frame imu_head -->
