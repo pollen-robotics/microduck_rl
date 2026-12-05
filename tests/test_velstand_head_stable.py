@@ -21,9 +21,12 @@ class _Scene(dict):
 
 def _env(n=3, dt=0.02):
     data = _Ns(body_link_ang_vel_w=torch.zeros(n, 2, 3),
-               root_link_quat_w=torch.tensor([[1.0, 0, 0, 0]]).repeat(n, 1))
+               root_link_quat_w=torch.tensor([[1.0, 0, 0, 0]]).repeat(n, 1),
+               root_link_pos_w=torch.tensor([[0.0, 0.0, 0.12]]).repeat(n, 1))
     robot = _Ns(data=data, body_names=["trunk_base", "bottom_head_shell"])
-    return _Ns(scene=_Scene(robot=robot), step_dt=dt, episode_length_buf=torch.full((n,), 10))
+    scene = _Scene(robot=robot)
+    scene.terrain = _Ns(env_origins=torch.zeros(n, 3))
+    return _Ns(scene=scene, step_dt=dt, episode_length_buf=torch.full((n,), 10))
 
 
 def test_cfg_wires_the_cost_its_ramp_and_the_anchor_exclusion():
@@ -63,3 +66,22 @@ def test_wobble_is_gated_off_when_fallen():
         data.body_link_ang_vel_w[:, 1, 0] = 1.0 if k % 2 else -1.0
         c = microduck_mdp.head_angular_wobble(env, gate_tilt_zero_deg=40.0)
     assert c[0] > 0 and c[1] == 0
+
+
+def test_hs2_prices_roll_pitch_only_and_only_when_up():
+    env = _env(3)
+    data = env.scene["robot"].data
+    data.root_link_pos_w[2, 2] = 0.07          # env 2: low (getting up)
+    p = {"axes": vs.HEAD_WOBBLE_AXES, **vs.HEAD_WOBBLE_GATE}
+    for k in range(100):
+        s = 1.0 if k % 2 else -1.0
+        data.body_link_ang_vel_w[0, 1] = torch.tensor([0.0, 0.0, s])   # yaw wobble only
+        data.body_link_ang_vel_w[1, 1] = torch.tensor([s, 0.0, 0.0])   # roll wobble
+        data.body_link_ang_vel_w[2, 1] = torch.tensor([s, 0.0, 0.0])   # roll wobble, but low
+        c = microduck_mdp.head_angular_wobble(env, **p)
+    assert c[0] == 0 and c[1] > 0.5 and c[2] == 0
+    # tilted 12 deg (between the 10 and 15 deg gate edges): partially priced
+    a = math.radians(12) / 2
+    data.root_link_quat_w[1] = torch.tensor([math.cos(a), math.sin(a), 0.0, 0.0])
+    c2 = microduck_mdp.head_angular_wobble(env, **p)
+    assert 0 < c2[1] < c[1]

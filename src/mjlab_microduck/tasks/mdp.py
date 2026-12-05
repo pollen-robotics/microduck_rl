@@ -5829,9 +5829,17 @@ def head_angular_wobble(
     head_body: str = "bottom_head_shell",
     gate_tilt_full_deg: float = 20.0,
     gate_tilt_zero_deg: float = 35.0,
+    axes: tuple[int, ...] = (0, 1, 2),
+    gate_height_low: float | None = None,
+    gate_height_high: float | None = None,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
 ) -> torch.Tensor:
     """Cost (>= 0, NEGATIVE weight): squared high-passed WORLD angular velocity of the head.
+
+    ``axes`` picks the world axes priced (0, 1 = roll / pitch rates about the horizontal axes,
+    2 = yaw). With ``gate_height_low/high`` the cost is also smoothstep-gated on trunk height,
+    so only a robot that is actually up pays (HS-1, all axes and a 20-35 deg tilt gate only:
+    get-up and turn-in-place regressed — the end of a get-up and turning steps were taxed).
 
     The head's world angular velocity minus its own ``tau_s`` EMA: the gait-frequency wobble
     (2-3 Hz) passes, steady turning and slow deliberate head moves (commanded head pose) do
@@ -5853,12 +5861,17 @@ def head_angular_wobble(
     env._head_w_ema[fresh] = w[fresh]
     alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-6))
     env._head_w_ema = (1.0 - alpha) * env._head_w_ema + alpha * w
-    cost = (w - env._head_w_ema).pow(2).sum(dim=-1)
+    cost = (w - env._head_w_ema)[:, list(axes)].pow(2).sum(dim=-1)
     quat = asset.data.root_link_quat_w
     cos_tilt = 1.0 - 2.0 * (quat[:, 1] ** 2 + quat[:, 2] ** 2)
     tilt_deg = torch.rad2deg(torch.acos(cos_tilt.clamp(-1.0, 1.0)))
     st = torch.clamp((gate_tilt_zero_deg - tilt_deg) / max(gate_tilt_zero_deg - gate_tilt_full_deg, 1e-6), 0.0, 1.0)
-    return cost * (st * st * (3.0 - 2.0 * st))
+    gate = st * st * (3.0 - 2.0 * st)
+    if gate_height_low is not None and gate_height_high is not None:
+        z = torch.nan_to_num(asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2], nan=0.0)
+        hz = torch.clamp((z - gate_height_low) / max(gate_height_high - gate_height_low, 1e-6), 0.0, 1.0)
+        gate = gate * (hz * hz * (3.0 - 2.0 * hz))
+    return cost * gate
 
 
 def head_pose_bias_penalty(

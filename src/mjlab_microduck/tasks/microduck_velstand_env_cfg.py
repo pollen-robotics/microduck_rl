@@ -501,8 +501,15 @@ HEAD_IMPACT_WEIGHT = -0.01      # per N above 15 N on the head subtree
 # after the walk exists (absolute iterations: a resume from velstand_prod starts at 3998), and the
 # walk anchor no longer teaches the neck (its labels ARE the bobbing).
 ENABLE_HEAD_STABILITY = True
+# HS-1 (all axes, -0.25, tilt gate 20-40 deg): head wobble -35-50 %, but 4997 stood still at
+# vx 0.15, turn-in-place weakened and get-up / push recovery regressed (-9-15 points). HS-2:
+# roll / pitch rates only (the visible bobbing; yaw taxed turning steps), priced only once the
+# robot is really up (trunk z 0.09 -> 0.10 m, tilt 10 -> 15 deg), lower weight.
 HEAD_WOBBLE_TAU_S = 0.5
-HEAD_WOBBLE_STAGES = ((4000, -0.1), (4250, -0.25))   # (iteration, weight); current cost ~1-1.8 walking
+HEAD_WOBBLE_AXES = (0, 1)
+HEAD_WOBBLE_GATE = dict(gate_tilt_full_deg=10.0, gate_tilt_zero_deg=15.0,
+                        gate_height_low=0.09, gate_height_high=0.10)
+HEAD_WOBBLE_STAGES = ((4000, -0.05), (4250, -0.15))  # (iteration, weight); roll+pitch cost ~0.7-1.3 walking
 TRUNK_IMPACT_WEIGHT = -0.01     # per N above 20 N on the trunk shell
 SERVO_ACC_SPIKE_WEIGHT = -1e-3  # per rad/s² above 300 (summed over servos)
 SERVO_STALL_WEIGHT = -0.05      # per stalled servo per step
@@ -717,8 +724,7 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
         cfg.rewards["head_wobble"] = RewardTermCfg(
             func=microduck_mdp.head_angular_wobble,
             weight=0.0,  # ramped by the head_wobble_weight curriculum
-            params={"tau_s": HEAD_WOBBLE_TAU_S, "gate_tilt_full_deg": 20.0,
-                    "gate_tilt_zero_deg": REWARD_GATE_TILT_DEG},
+            params={"tau_s": HEAD_WOBBLE_TAU_S, "axes": HEAD_WOBBLE_AXES, **HEAD_WOBBLE_GATE},
         )
     cfg.rewards["head_pose_bias"].params.update({
         "gate_height_low":    0.09,
