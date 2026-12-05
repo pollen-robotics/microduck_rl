@@ -85,3 +85,29 @@ def test_hs2_prices_roll_pitch_only_and_only_when_up():
     data.root_link_quat_w[1] = torch.tensor([math.cos(a), math.sin(a), 0.0, 0.0])
     c2 = microduck_mdp.head_angular_wobble(env, **p)
     assert 0 < c2[1] < c[1]
+
+
+def test_hs3_yaw_shake_is_relative_to_the_trunk():
+    env = _env(2)
+    data = env.scene["robot"].data
+    p = {"axes": (2,), "relative_to_trunk": True, **vs.HEAD_WOBBLE_GATE}
+    for k in range(100):
+        s = 1.0 if k % 2 else -1.0
+        data.body_link_ang_vel_w[:, 0] = torch.tensor([0.0, 0.0, s])          # trunk yaw wobble
+        data.body_link_ang_vel_w[0, 1] = torch.tensor([0.0, 0.0, s])          # head follows the trunk
+        data.body_link_ang_vel_w[1, 1] = torch.tensor([0.0, 0.0, 2 * s])      # neck adds its own shake
+        c = microduck_mdp.head_angular_wobble(env, **p)
+    assert c[0] < 1e-6 and c[1] > 0.5
+    cfg = vs.make_microduck_velstand_env_cfg()
+    assert cfg.rewards["head_yaw_shake"].params["relative_to_trunk"] is True
+    assert cfg.curriculum["head_yaw_shake_weight"].params["weight_stages"][-1]["weight"] < 0
+
+
+def test_wobble_terms_keep_separate_filter_state():
+    env = _env(1)
+    data = env.scene["robot"].data
+    for k in range(50):
+        data.body_link_ang_vel_w[0, 1] = torch.tensor([1.0 if k % 2 else -1.0, 0.0, 0.0])
+        a = microduck_mdp.head_angular_wobble(env, axes=(0, 1))
+        b = microduck_mdp.head_angular_wobble(env, axes=(2,), relative_to_trunk=True)
+    assert a[0] > 0.5 and b[0] == 0

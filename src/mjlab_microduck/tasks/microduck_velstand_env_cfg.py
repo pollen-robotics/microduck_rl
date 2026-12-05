@@ -510,6 +510,11 @@ HEAD_WOBBLE_AXES = (0, 1)
 HEAD_WOBBLE_GATE = dict(gate_tilt_full_deg=10.0, gate_tilt_zero_deg=15.0,
                         gate_height_low=0.09, gate_height_high=0.10)
 HEAD_WOBBLE_STAGES = ((4000, -0.05), (4250, -0.15))  # (iteration, weight); roll+pitch cost ~0.7-1.3 walking
+# HS-2 (roll / pitch only): bobbing -35-45 %, get-up / push / turning back to baseline, but the
+# wobble moved to the free axis — a head-yaw shake (0.71 -> 1.40 rad/s at vx 0.3). HS-3 adds head
+# yaw RELATIVE to the trunk, same filter / gate / weights: the neck must not add a yaw shake,
+# while the gait's own yaw and turning stay free.
+HEAD_YAW_SHAKE = True
 TRUNK_IMPACT_WEIGHT = -0.01     # per N above 20 N on the trunk shell
 SERVO_ACC_SPIKE_WEIGHT = -1e-3  # per rad/s² above 300 (summed over servos)
 SERVO_STALL_WEIGHT = -0.05      # per stalled servo per step
@@ -726,6 +731,13 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
             weight=0.0,  # ramped by the head_wobble_weight curriculum
             params={"tau_s": HEAD_WOBBLE_TAU_S, "axes": HEAD_WOBBLE_AXES, **HEAD_WOBBLE_GATE},
         )
+        if HEAD_YAW_SHAKE:
+            cfg.rewards["head_yaw_shake"] = RewardTermCfg(
+                func=microduck_mdp.head_angular_wobble,
+                weight=0.0,  # ramped by the head_yaw_shake_weight curriculum
+                params={"tau_s": HEAD_WOBBLE_TAU_S, "axes": (2,), "relative_to_trunk": True,
+                        **HEAD_WOBBLE_GATE},
+            )
     cfg.rewards["head_pose_bias"].params.update({
         "gate_height_low":    0.09,
         "gate_height_high":   0.11,
@@ -1004,14 +1016,15 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
             },
         )
     if ENABLE_HEAD_STABILITY:
-        cfg.curriculum["head_wobble_weight"] = CurriculumTermCfg(
-            func=microduck_mdp.reward_weight,
-            params={
-                "reward_name": "head_wobble",
-                "weight_stages": [{"step": 0, "weight": 0.0}] + [
-                    {"step": it * NUM_STEPS_PER_ENV, "weight": w} for it, w in HEAD_WOBBLE_STAGES],
-            },
-        )
+        for term in ("head_wobble",) + (("head_yaw_shake",) if HEAD_YAW_SHAKE else ()):
+            cfg.curriculum[f"{term}_weight"] = CurriculumTermCfg(
+                func=microduck_mdp.reward_weight,
+                params={
+                    "reward_name": term,
+                    "weight_stages": [{"step": 0, "weight": 0.0}] + [
+                        {"step": it * NUM_STEPS_PER_ENV, "weight": w} for it, w in HEAD_WOBBLE_STAGES],
+                },
+            )
     cfg.curriculum["com_upward_weight"] = CurriculumTermCfg(
         func=microduck_mdp.reward_weight,
         params={

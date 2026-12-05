@@ -5832,9 +5832,16 @@ def head_angular_wobble(
     axes: tuple[int, ...] = (0, 1, 2),
     gate_height_low: float | None = None,
     gate_height_high: float | None = None,
+    relative_to_trunk: bool = False,
+    trunk_body: str = "trunk_base",
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
 ) -> torch.Tensor:
     """Cost (>= 0, NEGATIVE weight): squared high-passed WORLD angular velocity of the head.
+
+    ``relative_to_trunk``: price the head's angular velocity MINUS the trunk's instead — the
+    shake the neck adds, leaving the gait's own rotation and turning free (HS-3, yaw: HS-2
+    priced roll / pitch only and the policy moved the wobble into a head-yaw shake,
+    0.71 -> 1.40 rad/s). Each (axes, relative) configuration keeps its own filter state.
 
     ``axes`` picks the world axes priced (0, 1 = roll / pitch rates about the horizontal axes,
     2 = yaw). With ``gate_height_low/high`` the cost is also smoothstep-gated on trunk height,
@@ -5855,13 +5862,20 @@ def head_angular_wobble(
     asset = env.scene[asset_cfg.name]
     hb = asset.body_names.index(head_body)
     w = torch.nan_to_num(asset.data.body_link_ang_vel_w[:, hb], nan=0.0)
-    if not hasattr(env, "_head_w_ema"):
-        env._head_w_ema = w.clone()
+    if relative_to_trunk:
+        w = w - torch.nan_to_num(asset.data.body_link_ang_vel_w[:, asset.body_names.index(trunk_body)], nan=0.0)
+    if not hasattr(env, "_head_wobble_ema"):
+        env._head_wobble_ema = {}
+    key = (tuple(axes), relative_to_trunk, tau_s)
+    ema = env._head_wobble_ema.get(key)
+    if ema is None:
+        ema = w.clone()
     fresh = env.episode_length_buf <= 1
-    env._head_w_ema[fresh] = w[fresh]
+    ema[fresh] = w[fresh]
     alpha = min(1.0, float(env.step_dt) / max(tau_s, 1e-6))
-    env._head_w_ema = (1.0 - alpha) * env._head_w_ema + alpha * w
-    cost = (w - env._head_w_ema)[:, list(axes)].pow(2).sum(dim=-1)
+    ema = (1.0 - alpha) * ema + alpha * w
+    env._head_wobble_ema[key] = ema
+    cost = (w - ema)[:, list(axes)].pow(2).sum(dim=-1)
     quat = asset.data.root_link_quat_w
     cos_tilt = 1.0 - 2.0 * (quat[:, 1] ** 2 + quat[:, 2] ** 2)
     tilt_deg = torch.rad2deg(torch.acos(cos_tilt.clamp(-1.0, 1.0)))
