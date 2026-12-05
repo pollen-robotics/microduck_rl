@@ -33,7 +33,9 @@ def test_cfg_wires_the_cost_its_ramp_and_the_anchor_exclusion():
     assert vs.ENABLE_HEAD_STABILITY
     for rough in (False, True):
         cfg = vs.make_microduck_velstand_env_cfg(rough=rough)
-        assert cfg.rewards["head_wobble"].func is microduck_mdp.head_angular_wobble
+        expected = (microduck_mdp.head_wobble_excess if vs.HEAD_WOBBLE_MODE == "excess"
+                    else microduck_mdp.head_angular_wobble)
+        assert cfg.rewards["head_wobble"].func is expected
         stages = cfg.curriculum["head_wobble_weight"].params["weight_stages"]
         assert stages[0]["weight"] == 0.0
         assert all(s["weight"] <= 0 for s in stages)   # cost >= 0 -> negative weight
@@ -98,9 +100,6 @@ def test_hs3_yaw_shake_is_relative_to_the_trunk():
         data.body_link_ang_vel_w[1, 1] = torch.tensor([0.0, 0.0, 2 * s])      # neck adds its own shake
         c = microduck_mdp.head_angular_wobble(env, **p)
     assert c[0] < 1e-6 and c[1] > 0.5
-    cfg = vs.make_microduck_velstand_env_cfg()
-    assert cfg.rewards["head_yaw_shake"].params["relative_to_trunk"] is True
-    assert cfg.curriculum["head_yaw_shake_weight"].params["weight_stages"][-1]["weight"] < 0
 
 
 def test_wobble_terms_keep_separate_filter_state():
@@ -111,3 +110,24 @@ def test_wobble_terms_keep_separate_filter_state():
         a = microduck_mdp.head_angular_wobble(env, axes=(0, 1))
         b = microduck_mdp.head_angular_wobble(env, axes=(2,), relative_to_trunk=True)
     assert a[0] > 0.5 and b[0] == 0
+
+
+def test_hs4_prices_only_the_wobble_above_the_trunks():
+    env = _env(3)
+    data = env.scene["robot"].data
+    data.root_link_pos_w[2, 2] = 0.07                      # env 2: low, gated off
+    for k in range(150):
+        s = 1.0 if k % 2 else -1.0
+        data.body_link_ang_vel_w[:, 0] = torch.tensor([s, 0.0, 0.0])           # trunk wobbles
+        data.body_link_ang_vel_w[0, 1] = torch.tensor([0.5 * s, 0.0, 0.0])     # head quieter
+        data.body_link_ang_vel_w[1, 1] = torch.tensor([2.0 * s, 0.0, 2.0 * s])  # head amplifies
+        data.body_link_ang_vel_w[2, 1] = torch.tensor([2.0 * s, 0.0, 0.0])
+        c = microduck_mdp.head_wobble_excess(env, **vs.HEAD_WOBBLE_GATE)
+    assert c[0] == 0 and c[1] > 1.0 and c[2] == 0
+    # Standing still (no wobble anywhere) costs nothing either: the same as a quiet neck.
+    still = _env(1)
+    for _ in range(50):
+        c = microduck_mdp.head_wobble_excess(still, **vs.HEAD_WOBBLE_GATE)
+    assert c[0] == 0
+    cfg = vs.make_microduck_velstand_env_cfg()
+    assert "head_yaw_shake" not in cfg.rewards

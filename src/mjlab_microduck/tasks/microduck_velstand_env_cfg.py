@@ -514,7 +514,13 @@ HEAD_WOBBLE_STAGES = ((4000, -0.05), (4250, -0.15))  # (iteration, weight); roll
 # wobble moved to the free axis — a head-yaw shake (0.71 -> 1.40 rad/s at vx 0.3). HS-3 adds head
 # yaw RELATIVE to the trunk, same filter / gate / weights: the neck must not add a yaw shake,
 # while the gait's own yaw and turning stay free.
-HEAD_YAW_SHAKE = True
+# HS-3: worse — all checkpoints stood still at vx 0.15 and roll / pitch improved less. Over
+# HS-1..3, whenever the absolute head cost grew, the cheapest escape was to stop walking at low
+# speed, and the neck never got the head below the trunk's wobble. HS-4 replaces both terms with
+# head_wobble_excess: only the head's wobble power ABOVE the trunk's is priced (all axes), which
+# standing still cannot beat. Same gate and weight stages.
+HEAD_YAW_SHAKE = False
+HEAD_WOBBLE_MODE = "excess"   # "excess" (HS-4) | "absolute" (HS-1..3: head_wobble [+ head_yaw_shake])
 TRUNK_IMPACT_WEIGHT = -0.01     # per N above 20 N on the trunk shell
 SERVO_ACC_SPIKE_WEIGHT = -1e-3  # per rad/s² above 300 (summed over servos)
 SERVO_STALL_WEIGHT = -0.05      # per stalled servo per step
@@ -725,13 +731,19 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
     # EMA below z=0.09 / beyond 40° tilt (matching REWARD_GATE_TILT_DEG), so
     # the term prices exactly what it does in the velocity env — sustained droop while
     # actually standing/walking — and nothing during recovery.
-    if ENABLE_HEAD_STABILITY:
+    if ENABLE_HEAD_STABILITY and HEAD_WOBBLE_MODE == "excess":
+        cfg.rewards["head_wobble"] = RewardTermCfg(
+            func=microduck_mdp.head_wobble_excess,
+            weight=0.0,  # ramped by the head_wobble_weight curriculum
+            params={"tau_s": HEAD_WOBBLE_TAU_S, "power_tau_s": 0.5, **HEAD_WOBBLE_GATE},
+        )
+    elif ENABLE_HEAD_STABILITY:
         cfg.rewards["head_wobble"] = RewardTermCfg(
             func=microduck_mdp.head_angular_wobble,
             weight=0.0,  # ramped by the head_wobble_weight curriculum
             params={"tau_s": HEAD_WOBBLE_TAU_S, "axes": HEAD_WOBBLE_AXES, **HEAD_WOBBLE_GATE},
         )
-        if HEAD_YAW_SHAKE:
+        if HEAD_YAW_SHAKE and HEAD_WOBBLE_MODE == "absolute":
             cfg.rewards["head_yaw_shake"] = RewardTermCfg(
                 func=microduck_mdp.head_angular_wobble,
                 weight=0.0,  # ramped by the head_yaw_shake_weight curriculum
@@ -1016,7 +1028,7 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
             },
         )
     if ENABLE_HEAD_STABILITY:
-        for term in ("head_wobble",) + (("head_yaw_shake",) if HEAD_YAW_SHAKE else ()):
+        for term in ("head_wobble",) + (("head_yaw_shake",) if HEAD_YAW_SHAKE and HEAD_WOBBLE_MODE == "absolute" else ()):
             cfg.curriculum[f"{term}_weight"] = CurriculumTermCfg(
                 func=microduck_mdp.reward_weight,
                 params={

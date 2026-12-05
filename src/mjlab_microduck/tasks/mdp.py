@@ -5888,6 +5888,57 @@ def head_angular_wobble(
     return cost * gate
 
 
+def head_wobble_excess(
+    env: ManagerBasedRlEnv,
+    tau_s: float = 0.5,
+    power_tau_s: float = 0.5,
+    head_body: str = "bottom_head_shell",
+    trunk_body: str = "trunk_base",
+    gate_tilt_full_deg: float = 10.0,
+    gate_tilt_zero_deg: float = 15.0,
+    gate_height_low: float | None = 0.09,
+    gate_height_high: float | None = 0.10,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Cost (>= 0, NEGATIVE weight): how much more the head wobbles than the trunk.
+
+    Wobble power = EMA (``power_tau_s``) of the squared high-passed (``tau_s`` EMA removed)
+    WORLD angular velocity, all three axes, for the head and for the trunk; the cost is
+    ``relu(P_head - P_trunk)``. A head that wobbles no more than the trunk costs nothing, so
+    standing still saves nothing over walking with a quiet neck — the escape every absolute
+    head-wobble price found (HS-1..3: the robot stopped walking at vx 0.15 as soon as the head
+    cost grew; the neck never got the head below the trunk's wobble anyway). velstand_prod's
+    head wobbles 1.5-1.9x the trunk (power ~2.5-3.5x): all of that excess is the neck's.
+
+    Gated like head_angular_wobble (trunk tilt, optionally height): only a robot that is up pays.
+    """
+    asset = env.scene[asset_cfg.name]
+    hb, tb = asset.body_names.index(head_body), asset.body_names.index(trunk_body)
+    w = torch.nan_to_num(asset.data.body_link_ang_vel_w[:, [hb, tb]], nan=0.0)  # (N, 2, 3)
+    fresh = env.episode_length_buf <= 1
+    if not hasattr(env, "_wobble_excess_state"):
+        env._wobble_excess_state = (w.clone(), torch.zeros(w.shape[:2], device=w.device))
+    ema, power = env._wobble_excess_state
+    ema[fresh] = w[fresh]
+    power[fresh] = 0.0
+    a = min(1.0, float(env.step_dt) / max(tau_s, 1e-6))
+    ema = (1.0 - a) * ema + a * w
+    b = min(1.0, float(env.step_dt) / max(power_tau_s, 1e-6))
+    power = (1.0 - b) * power + b * (w - ema).pow(2).sum(dim=-1)
+    env._wobble_excess_state = (ema, power)
+    cost = torch.clamp(power[:, 0] - power[:, 1], min=0.0)
+    quat = asset.data.root_link_quat_w
+    cos_tilt = 1.0 - 2.0 * (quat[:, 1] ** 2 + quat[:, 2] ** 2)
+    tilt_deg = torch.rad2deg(torch.acos(cos_tilt.clamp(-1.0, 1.0)))
+    st = torch.clamp((gate_tilt_zero_deg - tilt_deg) / max(gate_tilt_zero_deg - gate_tilt_full_deg, 1e-6), 0.0, 1.0)
+    gate = st * st * (3.0 - 2.0 * st)
+    if gate_height_low is not None and gate_height_high is not None:
+        z = torch.nan_to_num(asset.data.root_link_pos_w[:, 2] - env.scene.terrain.env_origins[:, 2], nan=0.0)
+        hz = torch.clamp((z - gate_height_low) / max(gate_height_high - gate_height_low, 1e-6), 0.0, 1.0)
+        gate = gate * (hz * hz * (3.0 - 2.0 * hz))
+    return cost * gate
+
+
 def head_pose_bias_penalty(
     env: ManagerBasedRlEnv,
     command_name: str = "head_pose",
