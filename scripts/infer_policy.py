@@ -1360,6 +1360,15 @@ def main():
 
     if not args.walking and not args.standing and not args.sitstand:
         parser.error("At least one of --walking, --standing or --sitstand must be provided")
+    # The command-obs layout follows from the network's width: 61 (legacy 14 joints) and 65
+    # (mouth) both carry the unified 13D command block; only the old 3D-command policies are
+    # narrower. Turn the flag on for them instead of failing at the first inference.
+    if not args.new_cmd_obs:
+        for path in (args.walking, args.standing, args.sitstand):
+            if path and ort.InferenceSession(path).get_inputs()[0].shape[-1] in (61, 65):
+                args.new_cmd_obs = True
+                print(f"[infer] {os.path.basename(path)} uses the unified 13D command obs: --new-cmd-obs on")
+                break
     if args.sitstand and not args.new_cmd_obs:
         parser.error("--sitstand policies use the unified 13D command obs (61D); add --new-cmd-obs")
     if (args.kick_left or args.kick_right or args.roulade) and not args.new_cmd_obs:
