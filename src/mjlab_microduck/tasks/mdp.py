@@ -235,6 +235,20 @@ try:
 except Exception as _e:  # pragma: no cover
     print(f"[mdp] Patch 7 NOT applied ({_e!r})")
 
+# Patch 8: GPU->CPU syncs out of the env step (scalar index writes, int-list
+# indices, CircularBuffer branches, DR constants, metric .item()s). Same values,
+# same RNG draws; see src/mjlab_microduck/sync_patch.py.
+# MICRODUCK_SYNC_PATCH=0 disables it.
+try:
+    from mjlab_microduck import sync_patch as _sync_patch  # noqa: E402
+
+    if os.environ.get(_sync_patch.ENV_VAR, "") not in ("0", "false", "no"):
+        _skipped = _sync_patch.apply()
+        print("[mdp] Patch 8 active: host syncs removed from the env step"
+              + (f" (skipped, mjlab source changed: {', '.join(_skipped)})" if _skipped else ""))
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 8 NOT applied ({_e!r})")
+
 if TYPE_CHECKING:
     from mjlab.viewer.debug_visualizer import DebugVisualizer
 
@@ -5481,11 +5495,16 @@ class UniformPoseCommand(CommandTerm):
         # was present).
         if self.cfg.zero_command_prob > 0.0:
             zero_mask = torch.rand(n, device=self.device) < self.cfg.zero_command_prob
+            # torch.where instead of env_ids[zero_mask] (a boolean-mask read = a
+            # host sync); env_ids are unique, so the result is identical.
             if self.cfg.idle_value is None:
-                self._command[env_ids[zero_mask]] = 0.0
+                idle = torch.zeros((), device=self.device, dtype=self._command.dtype)
             else:
-                self._command[env_ids[zero_mask]] = torch.tensor(
-                    self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
+                idle = getattr(self, "_idle_t", None)
+                if idle is None:
+                    idle = self._idle_t = torch.tensor(
+                        self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
+            self._command[env_ids] = torch.where(zero_mask[:, None], idle, self._command[env_ids])
 
 
 @dataclass(kw_only=True)
