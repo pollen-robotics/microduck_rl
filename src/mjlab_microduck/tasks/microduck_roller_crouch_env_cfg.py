@@ -52,23 +52,35 @@ DESCENT_END   = 0.10
 HOLD_END      = 0.50
 RISE_END      = 0.60
 
-# Pose ACCROUPI cible (rad, par NOM d'articulation) — composée dans
-# scripts/crouch_pose_editor.py. La reward interpole DEBOUT(HOME) <-> cette pose
-# selon la phase. Résolution par nom -> robuste aux roues intercalées.
-# Pose DEBOUT (départ/fin du trick). Défaut = HOME du sim (convention validée
-# égale à la lecture robot). Remplace ces valeurs par une lecture read_pose.py
-# du robot debout si tu veux une autre station debout.
-# ⚠️ au déploiement, à la fin du trick le runtime rend la main à la policy roller
-# qui repart de HOME — garde STAND_POSE proche de HOME pour un retour propre.
-STAND_POSE = {
-    # Lue sur le VRAI robot (read_pose.py) — station debout voulue pour le trick.
-    "left_hip_yaw": -0.0476, "left_hip_roll": -0.0629, "left_hip_pitch": -0.2869,
-    "left_knee": 0.9618, "left_ankle": 1.1674,
-    "neck_pitch": 0.6029, "head_pitch": 0.543, "head_yaw": -0.069, "head_roll": -0.0414,
-    "right_hip_yaw": -0.0337, "right_hip_roll": -0.0061, "right_hip_pitch": 0.1534,
-    "right_knee": -0.9725, "right_ankle": -1.0646,
-}
+# STANDING pose (start and end of the trick) = the roller stance HOME, resolved
+# by name from HOME_FRAME. It used to be a flexed stance read on the real robot
+# (knees ~0.96 rad, ankles ~1.1 rad): holding it settles trunk_base at z~0.108 m
+# on scene_rollers.xml, 3 cm BELOW the swizzle/roller stance (HOME, z~0.1386 m,
+# inside the com_height_target band [0.125, 0.145] fixed in PR #91). The crouch
+# therefore rose back to the wrong height, and handed over to the roller policy
+# from a posture it was never trained in. Locked by tests/test_roller_crouch_cfg.py.
+import re as _re
 
+from mjlab_microduck.robot.microduck_constants import HOME_FRAME as _HOME_FRAME
+
+_POSE_JOINTS = (
+    "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+    "neck_pitch", "head_pitch", "head_yaw", "head_roll",
+    "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
+)
+
+
+def _home_value(joint: str) -> float:
+    matches = [v for p, v in _HOME_FRAME.joint_pos.items() if _re.fullmatch(p, joint)]
+    assert len(matches) == 1, f"{joint}: {len(matches)} HOME_FRAME patterns match"
+    return matches[0]
+
+
+STAND_POSE = {j: _home_value(j) for j in _POSE_JOINTS}
+
+# Target CROUCH pose (rad, by joint NAME). The reward interpolates
+# STAND_POSE <-> this pose along the phase. By-name resolution -> robust to the
+# interleaved wheel joints.
 CROUCH_POSE = {
     # Lue sur le VRAI robot (Dynamixel XL330, read_pose.py) — pose tenable.
     "left_hip_yaw": -0.0184,
