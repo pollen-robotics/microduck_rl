@@ -181,6 +181,13 @@ def make_microduck_velocity_rollers_env_cfg(
     cfg.rewards["pose"].params["std_standing"] = std_standing
     cfg.rewards["pose"].params["std_walking"] = std_walking
     cfg.rewards["pose"].params["std_running"] = std_running
+    # Every joint but the mouth: mouth_tracking (add_mouth_command, below) drives
+    # it, so the pose reward must not pull it back to HOME. The std tables above
+    # have no mouth entry either, so leaving it in crashed the reward on the
+    # first step (19 joints vs 18 stds).
+    cfg.rewards["pose"].params["asset_cfg"] = SceneEntityCfg(
+        "robot", joint_names=(r"^(?!mouth$).*",)
+    )
     cfg.rewards["pose"].params["walking_threshold"] = 0.01
     cfg.rewards["pose"].params["running_threshold"] = 0.5
     cfg.rewards["pose"].weight = 2.0
