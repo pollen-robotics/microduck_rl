@@ -249,6 +249,19 @@ try:
 except Exception as _e:  # pragma: no cover
     print(f"[mdp] Patch 8 NOT applied ({_e!r})")
 
+# Patch 9: mjwarp set_const / set_const_0 (recomputed after mass/CoM/armature DR
+# on nearly every step at 4096 envs) replayed from a CUDA graph instead of a few
+# hundred Python kernel launches; see src/mjlab_microduck/setconst_graph.py.
+# MICRODUCK_SETCONST_GRAPH=0 disables it.
+try:
+    from mjlab_microduck import setconst_graph as _setconst_graph  # noqa: E402
+
+    if os.environ.get(_setconst_graph.ENV_VAR, "") not in ("0", "false", "no"):
+        _why = _setconst_graph.apply()
+        print("[mdp] Patch 9 " + (f"NOT applied ({_why})" if _why else "active: set_const replayed from a CUDA graph"))
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 9 NOT applied ({_e!r})")
+
 if TYPE_CHECKING:
     from mjlab.viewer.debug_visualizer import DebugVisualizer
 
