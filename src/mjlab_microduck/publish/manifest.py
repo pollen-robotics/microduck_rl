@@ -118,6 +118,7 @@ def build_manifest(
     eval: dict[str, Any] | None = None,
     obs_len: int = OBS_LEN,
     action_len: int = ACTION_LEN,
+    mouth: str = "robot",
 ) -> dict[str, Any]:
     """A single-policy manifest the daemon loads without surprises.
 
@@ -170,6 +171,7 @@ def build_manifest(
         raise ManifestError(f"{obs_len} -> {action_len} is not a microduck policy shape {SHAPES}")
     if obs_len == OBS_LEN:
         command["mouth"] = "mouth angle [rad from HOME, -0.087 closed .. 0.524 open], last observation column"
+    _check_mouth_owner(mouth, action_len)
 
     if command_help:
         command.update(command_help)
@@ -185,6 +187,7 @@ def build_manifest(
         "entry_pose": entry_pose,
         "description": description,
         "command": command,
+        "mouth": mouth,
     }
     if kind == "episodic":
         manifest["duration_s"] = float(duration_s)  # type: ignore[arg-type]
@@ -223,6 +226,8 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         raise ManifestError(f"action_len {act}: this robot has {ACTION_LEN} (or legacy {LEGACY_ACTION_LEN})")
     if obs is not None and act is not None and (obs, act) not in SHAPES:
         raise ManifestError(f"{obs} -> {act}: not a microduck policy shape {SHAPES}")
+    if (owner := manifest.get("mouth")) is not None:
+        _check_mouth_owner(owner, act)
     if (api := manifest.get("model_api")) is not None and api > MODEL_API:
         raise ManifestError(f"model_api {api}: this repo targets {MODEL_API}")
     if api is not None and obs == OBS_LEN and api < MOUTH_MODEL_API:
@@ -245,6 +250,17 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         raise ManifestError("command.idle is a 3-vector twist")
 
 
+def _check_mouth_owner(owner: str, action_len: int | None) -> None:
+    """Refuse an owner the daemon would refuse: one it does not know, or `policy` on a network with
+    no mouth action. See `layout.MOUTH_OWNERS`."""
+    from mjlab_microduck import layout as _layout
+
+    if owner not in _layout.MOUTH_OWNERS:
+        raise ManifestError(f"mouth {owner!r}: the daemon knows {_layout.MOUTH_OWNERS}")
+    if owner == "policy" and action_len is not None and action_len != ACTION_LEN:
+        raise ManifestError(f"mouth 'policy': a {action_len}-action network has no mouth action")
+
+
 # ---------------------------------------------------------------------------------------------
 # The ONNX file: the shape gate the daemon applies at load, applied before the upload.
 
@@ -255,6 +271,8 @@ class OnnxShape:
     output_name: str
     obs_len: int
     action_len: int
+    # Who writes the mouth servo, as the export declared it (metadata `mouth`); "robot" if absent.
+    mouth: str = "robot"
 
 
 def inspect_onnx(path: Path) -> OnnxShape:
@@ -285,6 +303,7 @@ def inspect_onnx(path: Path) -> OnnxShape:
         output_name=graph.output[0].name,
         obs_len=last_dim(inputs[0]),
         action_len=last_dim(graph.output[0]),
+        mouth=_metadata(model, "mouth") or "robot",
     )
 
 
@@ -293,12 +312,15 @@ def model_api_for(obs_len: int) -> int:
     return MOUTH_MODEL_API if obs_len == OBS_LEN else LEGACY_MODEL_API
 
 
+def _metadata(model, key: str) -> str | None:
+    return next((p.value for p in model.metadata_props if p.key == key), None)
+
+
 def onnx_layout(path: Path) -> str | None:
     """The observation layout name the export wrote into the ONNX metadata, if any."""
     import onnx
 
-    model = onnx.load(str(path), load_external_data=False)
-    return next((p.value for p in model.metadata_props if p.key == "layout"), None)
+    return _metadata(onnx.load(str(path), load_external_data=False), "layout")
 
 
 def check_onnx(path: Path) -> OnnxShape:
@@ -320,6 +342,10 @@ def check_onnx(path: Path) -> OnnxShape:
             f"{path.name}: layout {tag!r} for {shape.obs_len} -> {shape.action_len}; the daemon runs "
             f"{_layout.LAYOUT_NAME!r} at {OBS_LEN} -> {ACTION_LEN} (and untagged legacy networks)"
         )
+    try:
+        _check_mouth_owner(shape.mouth, shape.action_len)
+    except ManifestError as e:
+        raise ManifestError(f"{path.name}: ONNX metadata {e}") from None
     return shape
 
 

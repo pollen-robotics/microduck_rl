@@ -379,3 +379,53 @@ def test_a_one_shot_for_a_slot_is_loaded_into_it():
     run = m.install_commands(ep, "pollen-robotics/kick_right_prod")
     assert run.splitlines() == ["sudo robotctl policy load kick_right pollen-robotics/kick_right_prod",
                                 "robotctl robot do kick_right"]
+
+
+# -- who writes the mouth servo ----------------------------------------------------------------
+
+
+def _owned(path: Path, owner: str) -> Path:
+    model = onnx.load(str(path))
+    model.metadata_props.add(key="mouth", value=owner)
+    onnx.save(model, str(path))
+    return path
+
+
+def test_the_mouth_is_the_robots_unless_the_export_says_otherwise(tmp_path):
+    """Metadata `mouth` (duck_control `MouthOwner`): absent or "robot" is the daemon writing the
+    servo; "policy" hands it action 9. The daemon refuses any other value, and "policy" on a
+    network with no mouth action — so publish refuses both first."""
+    assert m.check_onnx(_tiny_policy(tmp_path / "plain.onnx")).mouth == "robot"
+    assert m.check_onnx(_owned(_tiny_policy(tmp_path / "robot.onnx"), "robot")).mouth == "robot"
+    assert m.check_onnx(_owned(_tiny_policy(tmp_path / "policy.onnx"), "policy")).mouth == "policy"
+    with pytest.raises(m.ManifestError, match="mouth"):
+        m.check_onnx(_owned(_tiny_policy(tmp_path / "daemon.onnx"), "daemon"))
+    with pytest.raises(m.ManifestError, match="no mouth action"):
+        m.check_onnx(_owned(_tiny_policy(tmp_path / "old.onnx", obs_len=61, action_len=14), "policy"))
+
+
+def test_the_manifest_carries_the_mouth_owner():
+    built = m.build_manifest(name="walk", kind="perpetual", description="Walks.")
+    assert built["mouth"] == "robot"
+    m.validate_manifest(built)
+    owned = m.build_manifest(name="walk", kind="perpetual", description="Walks.", mouth="policy")
+    assert owned["mouth"] == "policy"
+    m.validate_manifest(owned)
+    with pytest.raises(m.ManifestError, match="no mouth action"):
+        m.build_manifest(name="x", kind="perpetual", description="x", obs_len=61, action_len=14, mouth="policy")
+    with pytest.raises(m.ManifestError, match="mouth"):
+        m.validate_manifest({"mouth": "daemon"})
+    with pytest.raises(m.ManifestError, match="no mouth action"):
+        m.validate_manifest({"obs_len": 61, "action_len": 14, "mouth": "policy"})
+
+
+def test_the_export_writes_the_owner_into_the_onnx(monkeypatch):
+    """Every export says who owns the mouth, the default included, and refuses an unknown owner."""
+    from mjlab_microduck import export, layout
+
+    monkeypatch.setattr("mjlab_microduck.publish.manifest.git_provenance", dict)
+    assert export._provenance_metadata("Task", None)[layout.MOUTH_OWNER_KEY] == "robot"
+    assert export._provenance_metadata("Task", None, "policy")["mouth"] == "policy"
+    with pytest.raises(ValueError):
+        export._provenance_metadata("Task", None, "daemon")
+    assert export.ExportConfig().mouth == layout.DEFAULT_MOUTH_OWNER == "robot"

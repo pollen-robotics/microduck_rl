@@ -42,6 +42,9 @@ class ExportConfig:
     device: str | None = None
     camera: int | str | None = None
     viewer: Literal["auto", "native", "viser"] = "auto"
+    # Who writes the mouth servo on the robot (ONNX metadata `mouth`, see `layout.MOUTH_OWNERS`).
+    # "robot" unless this policy was trained and checked to drive the beak itself.
+    mouth: Literal["robot", "policy"] = "robot"
 
     # Internal flag used by demo script.
     _demo_mode: tyro.conf.Suppress[bool] = False
@@ -57,17 +60,21 @@ class ExportResult:
     checkpoint_iteration: int | None
 
 
-def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str, str]:
+def _provenance_metadata(task_id: str, checkpoint_path: Path | None, mouth: str = "robot") -> dict[str, str]:
     """Task, checkpoint iteration + sha256 (= a training bundle's `checkpoint_sha256`) and the exporting
-    checkout's commit, as ONNX metadata (strings). The TRAINING commit lives in the bundle."""
+    checkout's commit, as ONNX metadata (strings). The TRAINING commit lives in the bundle. Also the
+    layout's name and who owns the mouth, which the daemon reads at load."""
     import hashlib
 
     from mjlab_microduck.publish.manifest import git_provenance
 
     from mjlab_microduck import layout
 
-    # The observation layout's name: the daemon checks it against the network's shape.
-    out = {"task_id": task_id, "layout": layout.LAYOUT_NAME}
+    if mouth not in layout.MOUTH_OWNERS:
+        raise ValueError(f"mouth owner {mouth!r} is not one of {layout.MOUTH_OWNERS}")
+    # The observation layout's name: the daemon checks it against the network's shape. And who
+    # writes the mouth servo, written even when it is the default so the file says it.
+    out = {"task_id": task_id, "layout": layout.LAYOUT_NAME, layout.MOUTH_OWNER_KEY: mouth}
     if checkpoint_path is not None:
         out["checkpoint"] = str(_iteration_of(checkpoint_path))
         out["checkpoint_sha256"] = hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest()
@@ -263,7 +270,7 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
     # Provenance travels WITH the file: before 2026-10 `run_path` was `checkpoint_file`, i.e. "None"
     # for every wandb export, and deployed policies had to be traced by weight matching.
     metadata = get_base_metadata(runner.env.unwrapped, run_path=str(cfg.wandb_run_path or cfg.checkpoint_file))
-    metadata.update(_provenance_metadata(task_id, resume_path))
+    metadata.update(_provenance_metadata(task_id, resume_path, cfg.mouth))
     attach_metadata_to_onnx(onnx_path, metadata)
 
     print(f"Written {onnx_path}")

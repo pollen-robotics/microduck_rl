@@ -75,6 +75,10 @@ class PublishConfig:
     action_scale: float | None = None
     """The policy's own output scale, if it wants one. Default: the gait's."""
     entry_pose: str = "standing"
+    # Who writes the mouth servo on the robot: "robot" (the daemon, on the sound) unless this
+    # policy was trained and checked to drive the beak. Written into the ONNX on export; with
+    # --onnx it must match what the file already declares.
+    mouth: Literal["robot", "policy"] = "robot"
     """The pose the policy expects to start from."""
     twist_help: str | None = None
     head_help: str | None = None
@@ -149,6 +153,7 @@ def _resolve_weights(cfg: PublishConfig, workdir: Path) -> tuple[Path, dict]:
             checkpoint_file=cfg.checkpoint_file,
             num_envs=1,
             device=cfg.device,
+            mouth=cfg.mouth,
         ),
     )
     training["task_id"] = cfg.task
@@ -197,7 +202,12 @@ def run(cfg: PublishConfig) -> int:
     try:
         onnx_path, training = _resolve_weights(cfg, workdir)
         shape = m.check_onnx(onnx_path)
-        print(f"[publish] {onnx_path.name}: {shape.obs_len} -> {shape.action_len}, ok")
+        if shape.mouth != cfg.mouth:
+            _fail(
+                f"{onnx_path.name} declares mouth {shape.mouth!r} and --mouth is {cfg.mouth!r}: "
+                "re-export with the owner you mean (the robot reads the file, not the manifest)"
+            )
+        print(f"[publish] {onnx_path.name}: {shape.obs_len} -> {shape.action_len}, mouth: {shape.mouth}, ok")
         if cfg.smoke:
             m.smoke_run_onnx(onnx_path)
             print("[publish] smoke run: finite, non-constant output")
@@ -230,6 +240,7 @@ def run(cfg: PublishConfig) -> int:
             eval=evaluation,
             obs_len=shape.obs_len,
             action_len=shape.action_len,
+            mouth=shape.mouth,
         )
         m.validate_manifest(manifest)
 
