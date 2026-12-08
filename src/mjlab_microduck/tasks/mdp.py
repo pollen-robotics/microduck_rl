@@ -217,6 +217,51 @@ try:
 except Exception as _e:  # pragma: no cover
     print(f"[mdp] Patch 6 NOT applied ({_e!r})")
 
+# Patch 7: no per-env origin sites. mjlab's TerrainEntity adds one visual-only
+# site per env (`env_origin_<i>`, group 4) to the SHARED worldbody, so the
+# compiled model has nsite = num_envs + 7, and MuJoCo Warp computes every site
+# in every world: O(num_envs^2). At 4096 envs `_site_local_to_global` was 37 %
+# of GPU time (61 % at 8192; site_xmat alone ~605 MB). Nothing reads these
+# sites (code uses the env_origins tensor), so dropping them changes no
+# physics. MICRODUCK_ENV_ORIGIN_SITES=1 brings the viewer spheres back.
+ENV_ORIGIN_SITES_ENV = "MICRODUCK_ENV_ORIGIN_SITES"
+
+try:
+    from mjlab.terrains.terrain_entity import TerrainEntity as _TerrainEntity  # noqa: E402
+
+    if os.environ.get(ENV_ORIGIN_SITES_ENV, "") in ("", "0"):
+        _TerrainEntity._add_env_origin_sites = lambda self: None
+        print("[mdp] Patch 7 active: per-env origin sites skipped (O(num_envs^2) site kinematics)")
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 7 NOT applied ({_e!r})")
+
+# Patch 8: GPU->CPU syncs out of the env step (scalar index writes, int-list
+# indices, CircularBuffer branches, DR constants, metric .item()s). Same values,
+# same RNG draws; see src/mjlab_microduck/sync_patch.py.
+# MICRODUCK_SYNC_PATCH=0 disables it.
+try:
+    from mjlab_microduck import sync_patch as _sync_patch  # noqa: E402
+
+    if os.environ.get(_sync_patch.ENV_VAR, "") not in ("0", "false", "no"):
+        _skipped = _sync_patch.apply()
+        print("[mdp] Patch 8 active: host syncs removed from the env step"
+              + (f" (skipped, mjlab source changed: {', '.join(_skipped)})" if _skipped else ""))
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 8 NOT applied ({_e!r})")
+
+# Patch 9: mjwarp set_const / set_const_0 (recomputed after mass/CoM/armature DR
+# on nearly every step at 4096 envs) replayed from a CUDA graph instead of a few
+# hundred Python kernel launches; see src/mjlab_microduck/setconst_graph.py.
+# MICRODUCK_SETCONST_GRAPH=0 disables it.
+try:
+    from mjlab_microduck import setconst_graph as _setconst_graph  # noqa: E402
+
+    if os.environ.get(_setconst_graph.ENV_VAR, "") not in ("0", "false", "no"):
+        _why = _setconst_graph.apply()
+        print("[mdp] Patch 9 " + (f"NOT applied ({_why})" if _why else "active: set_const replayed from a CUDA graph"))
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 9 NOT applied ({_e!r})")
+
 if TYPE_CHECKING:
     from mjlab.viewer.debug_visualizer import DebugVisualizer
 
@@ -5463,11 +5508,16 @@ class UniformPoseCommand(CommandTerm):
         # was present).
         if self.cfg.zero_command_prob > 0.0:
             zero_mask = torch.rand(n, device=self.device) < self.cfg.zero_command_prob
+            # torch.where instead of env_ids[zero_mask] (a boolean-mask read = a
+            # host sync); env_ids are unique, so the result is identical.
             if self.cfg.idle_value is None:
-                self._command[env_ids[zero_mask]] = 0.0
+                idle = torch.zeros((), device=self.device, dtype=self._command.dtype)
             else:
-                self._command[env_ids[zero_mask]] = torch.tensor(
-                    self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
+                idle = getattr(self, "_idle_t", None)
+                if idle is None:
+                    idle = self._idle_t = torch.tensor(
+                        self.cfg.idle_value, device=self.device, dtype=self._command.dtype)
+            self._command[env_ids] = torch.where(zero_mask[:, None], idle, self._command[env_ids])
 
 
 @dataclass(kw_only=True)

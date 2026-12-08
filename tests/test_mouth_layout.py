@@ -76,11 +76,13 @@ def test_actor_extension_is_function_preserving():
     x_new = torch.randn(128, 65) * 3          # mouth columns random too: they must not matter
     x_old = x_new[:, layout.legacy_obs_index()]
     y_old, y_new = _forward(old, x_old), _forward(new, x_new)
-    assert torch.allclose(y_new[:, layout.legacy_action_index()], y_old, atol=1e-5)
+    # outputs reach ~±200 here: absolute float32 rounding of the wider matmul is ~1e-4
+    # (BLAS-order dependent), so scale atol to the output (x_new is unseeded: was ~20 % flaky)
+    assert torch.allclose(y_new[:, layout.legacy_action_index()], y_old, atol=1e-6 * y_old.abs().max().item())
     assert torch.all(y_new[:, layout.MOUTH] == 0)  # mouth action = HOME
     assert new["distribution.std_param"][layout.MOUTH] == old["distribution.std_param"].median()
     _, idx, _, oidx = legacy_ckpt.actor_maps()
-    assert legacy_ckpt.verify_extension(old, new, idx, oidx) < 1e-5
+    assert legacy_ckpt.verify_extension(old, new, idx, oidx) < 1e-4  # = the load-time gate (mdp.py Patch 6, distill.py); 1e-5 is ~2 float32 ULPs at |pre-activation| ~100, BLAS-order dependent
 
 
 def test_critic_term_mapping():
