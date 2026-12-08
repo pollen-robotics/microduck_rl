@@ -276,7 +276,7 @@ class PolicyInference:
                  sit_onnx_path=None, new_cmd_obs=False, slope_onnx_path=None,
                  sitstand_onnx_path=None,
                  kick_left_onnx_path=None, kick_right_onnx_path=None,
-                 roulade_onnx_path=None,
+                 roulade_onnx_path=None, mouth_owner=None,
                  kick_duration=3.0, roulade_duration=2.0):
         self.bam_ctrl = bam_ctrl  # bam.mujoco.MujocoController (None = legacy position actuators)
         self.bam_delay = None  # BamCommandDelay in front of bam_ctrl (set in main)
@@ -484,6 +484,16 @@ class PolicyInference:
         # the mouth command slot, appended after the 13-D command block (layout.py).
         self.mouth_in_policy = "mouth" in self.policy_joint_names
         self.mouth_cmd = 0.0
+        # Who writes the mouth servo, as the daemon decides it (ONNX metadata `mouth`, see
+        # layout.MOUTH_OWNERS): "robot" unless the network declares "policy". Under "robot" the
+        # daemon writes the mouth command to the servo and discards action 9, and feeds the target
+        # back as the mouth's last action; rehearse that, not a policy-driven beak. `mouth_owner`
+        # (--mouth-owner) overrides every network's declaration.
+        self.mouth_owner_override = mouth_owner
+        self._mouth_owners = {}
+        self.mouth_slot = self.policy_joint_names.index("mouth") if self.mouth_in_policy else None
+        if self.mouth_in_policy:
+            print(f"Mouth owner: {mouth_owner or 'per network ONNX metadata `mouth` (robot when absent)'}")
         print(f"Number of actuators: {self.n_joints}")
         print(f"Default pose: {self.default_pose}")
         print(f"Action scale: {self.action_scale}")
@@ -950,8 +960,24 @@ class PolicyInference:
         obs_batch = obs.reshape(1, -1)
         action = self.ort_session.run([self.output_name], {self.input_name: obs_batch})[0]
         action = action.squeeze(0).astype(np.float32)
+        if self.mouth_in_policy and self.mouth_owner(self.ort_session) == "robot":
+            # The daemon's robot-owned mouth: action 9 replaced by the action that puts the mouth
+            # at the command, which is both the servo target and the fed-back last action.
+            action[self.mouth_slot] = (self.mouth_cmd - self.default_pose[self.mouth_slot]) / self.action_scale
         self.last_action = action.copy()
         return action
+
+    def mouth_owner(self, session) -> str:
+        """Who writes the mouth servo while `session` drives, as the daemon reads it."""
+        if self.mouth_owner_override:
+            return self.mouth_owner_override
+        key = id(session)
+        if key not in self._mouth_owners:
+            declared = session.get_modelmeta().custom_metadata_map.get("mouth", "") or "robot"
+            if declared not in ("robot", "policy"):
+                raise ValueError(f"ONNX metadata mouth={declared!r}: the daemon refuses it (robot or policy)")
+            self._mouth_owners[key] = declared
+        return self._mouth_owners[key]
 
     def apply_action(self, action):
         """Apply action to MuJoCo controls with optional delay."""
@@ -1320,6 +1346,10 @@ def main():
                         help="Mouth target [rad from HOME] (closed -0.087 = the daemon's idle, open 0.524): "
                              "the mouth command of a 15-action (65-D obs) policy, or the fixed target the mouth "
                              "holds under a mouthless 14-action one.")
+    parser.add_argument("--mouth-owner", choices=("robot", "policy"), default=None,
+                        help="Who writes the mouth servo, as on the robot: by default each network's ONNX "
+                             "metadata `mouth` (robot when absent, so the policy's mouth action is replaced by "
+                             "the --mouth target). 'policy' rehearses a network driving its own beak.")
     parser.add_argument("--mouth-wave", type=float, default=0.0,
                         help="Oscillate the mouth target between --mouth and fully open at this frequency [Hz] "
                              "(talking-like; 0 = off).")
@@ -1467,6 +1497,7 @@ def main():
         kick_left_onnx_path=args.kick_left,
         kick_right_onnx_path=args.kick_right,
         roulade_onnx_path=args.roulade,
+        mouth_owner=args.mouth_owner,
         kick_duration=args.kick_duration,
         roulade_duration=args.roulade_duration,
     )

@@ -58,6 +58,19 @@ MOUTH_HOME = 0.0
 # same width (joint order, mouth range or home, a zero-padded slot put to use).
 LAYOUT_NAME = "mouth-v1"
 
+# Who writes the mouth servo on the robot, written into every exported ONNX (metadata `mouth`) and
+# mirrored in the manifest. The layout above says the network OBSERVES the mouth and has an action
+# for it; this says whether the robot USES that action. "robot" (the daemon's default, and every
+# export before 2026-12-08): the daemon writes the mouth target to the servo itself, on the sound,
+# and discards action 9 — the network still sees the command, and its last action for the mouth
+# is fed back as that target. "policy": action 9 drives the servo. Opt in only for a policy
+# trained and checked to own the beak; tracking it ourselves lagged the quacks and flapped while
+# walking. The daemon (duck_control `MouthOwner`) refuses any other value, and "policy" on a
+# legacy 61 -> 14 network, which has no mouth action.
+MOUTH_OWNER_KEY = "mouth"
+MOUTH_OWNERS = ("robot", "policy")
+DEFAULT_MOUTH_OWNER = "robot"
+
 def by_name(table: dict[str, float]) -> dict[int, float]:
     """A per-joint table keyed by joint NAME -> keyed by servo index. Write joint tables by name:
     raw indices silently shifted the right leg when the mouth joined the layout (2026-12)."""

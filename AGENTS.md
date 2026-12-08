@@ -28,6 +28,8 @@ uv run scripts/infer_policy.py --walking out.onnx   # CPU MuJoCo deployment rehe
                                     #   macOS: `uv run mjpython scripts/infer_policy.py ...` (the viewer needs mjpython).
                                     #   A 61->14 policy on a model with a `mouth` joint drives the 14 others;
                                     #   the mouth holds --mouth (rad, default 0.0). Action size read from the ONNX.
+                                    #   A 65->15 policy's mouth follows the daemon's owner (ONNX metadata `mouth`):
+                                    #   robot when absent = the mouth holds --mouth; --mouth-owner policy overrides.
 MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # opt-out: plastic-gear XL330 on all 14 joints (default = 5 metal-gear joints, see Invariants)
 uv run --with pytest pytest tests/
 ```
@@ -144,6 +146,14 @@ previous model before anything else touches them.
   Legacy policies (61D → 14, before 2026-12) still exist on robots: the daemon
   tells the two families apart by the network's shape and holds the mouth
   itself under a legacy one; `infer_policy.py` does the same.
+- **On the robot, the daemon writes the mouth servo unless the export says otherwise**
+  (2026-12-08). Every export writes ONNX metadata `mouth` (`layout.MOUTH_OWNERS`): "robot"
+  (default) = the daemon writes the mouth target to the servo itself, on the sound, discards
+  action 9, and feeds the target back as the mouth's command and last action; "policy" = action 9
+  drives the servo. Letting every 65 → 15 network drive the beak lagged the quacks and flapped
+  while walking, so opt in (`export --mouth policy`, `publish --mouth policy`) only for a
+  policy trained and checked to own it. The manifest's `mouth` mirrors the file; the daemon reads
+  the file, and refuses any other value and "policy" on a 61 → 14 network.
 - **The layout has a name and a model API.** Every export writes ONNX metadata
   `layout = layout.LAYOUT_NAME` ("mouth-v1"); the daemon refuses a network whose name is not the
   one it knows for that shape (untagged = judged by width). Change an input's or output's
