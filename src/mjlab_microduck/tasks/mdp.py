@@ -217,6 +217,24 @@ try:
 except Exception as _e:  # pragma: no cover
     print(f"[mdp] Patch 6 NOT applied ({_e!r})")
 
+# Patch 7: no per-env origin sites. mjlab's TerrainEntity adds one visual-only
+# site per env (`env_origin_<i>`, group 4) to the SHARED worldbody, so the
+# compiled model has nsite = num_envs + 7, and MuJoCo Warp computes every site
+# in every world: O(num_envs^2). At 4096 envs `_site_local_to_global` was 37 %
+# of GPU time (61 % at 8192; site_xmat alone ~605 MB). Nothing reads these
+# sites (code uses the env_origins tensor), so dropping them changes no
+# physics. MICRODUCK_ENV_ORIGIN_SITES=1 brings the viewer spheres back.
+ENV_ORIGIN_SITES_ENV = "MICRODUCK_ENV_ORIGIN_SITES"
+
+try:
+    from mjlab.terrains.terrain_entity import TerrainEntity as _TerrainEntity  # noqa: E402
+
+    if os.environ.get(ENV_ORIGIN_SITES_ENV, "") in ("", "0"):
+        _TerrainEntity._add_env_origin_sites = lambda self: None
+        print("[mdp] Patch 7 active: per-env origin sites skipped (O(num_envs^2) site kinematics)")
+except Exception as _e:  # pragma: no cover
+    print(f"[mdp] Patch 7 NOT applied ({_e!r})")
+
 if TYPE_CHECKING:
     from mjlab.viewer.debug_visualizer import DebugVisualizer
 
