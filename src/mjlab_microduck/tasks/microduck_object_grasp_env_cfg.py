@@ -1,0 +1,242 @@
+"""Microduck object grasp: pick a small object off the floor with the beak, end standing with it in the mouth.
+
+Less explicit than the 2026-10 ground grasp (phase clock, scripted mouth, slewed approach target, blind policy):
+
+  - the policy is TOLD where the object is: the twist slot carries the object's position in the robot's heading frame
+    when the move starts, [x, y, 0], constant over the episode, with detection noise (GraspTargetCommand). The 65 -> 15
+    layout is unchanged; on the robot the runtime measures the offset and triggers the move;
+  - the policy OWNS the mouth (action 9; export with ``--mouth policy``). The mouth command slot stays in the obs
+    (layout), random and unrewarded, so the network learns to ignore it;
+  - no phase, no timeline: the reward is the outcome (object off the floor, between both pads, robot back in its
+    standing pose) plus potential-based approach shaping and the physical costs (object pushed, head on the floor,
+    targets past the joint ranges, joint overspeed);
+  - episodes start standing with the head anywhere (it has been tracking the object).
+
+Model: robot/grasp.py (ground-contact robot with box beak collisions an object can enter). Built ON the ground-pick
+env, so DR / obs noise / delays / BAM are the family's. Sticky friction (elliptic cone, impratio 10): with MuJoCo's
+default cone a pinched block slides out of the beak (hold test, 2026-12-09: lost in < 3 s vs 1-4 mm of slip).
+"""
+
+import copy
+import math
+
+from mjlab.envs import ManagerBasedRlEnvCfg
+from mjlab.envs.mdp import dr
+from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.managers import (
+    CurriculumTermCfg,
+    EventTermCfg,
+    ObservationTermCfg,
+    RewardTermCfg,
+)
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactMatch, ContactSensorCfg
+from mjlab.tasks.velocity import mdp
+
+from mjlab_microduck import layout as _layout
+from mjlab_microduck.robot.grasp import (
+    GRASP_OBJECT_CFG,
+    HEAD_BODY,
+    JAW_BODY,
+    MICRODUCK_GRASP_ROBOT_CFG,
+    get_grasp_spec,
+)
+from mjlab_microduck.tasks import mdp as microduck_mdp
+from mjlab_microduck.tasks.microduck_ground_pick_env_cfg import (
+    MicroduckGroundPickRlCfg,
+    make_microduck_ground_pick_env_cfg,
+)
+
+EPISODE_LENGTH_S = 6.0
+
+# ── Object placement (robot heading frame, from the trunk origin) ──────────────
+# The 2026-10 pose study put the lips 8-11.5 cm in front of the feet in a balanced crouch; start on that spot and
+# widen once the grasp exists (steps = iterations x 24).
+OBJECT_RANGE_STAGES = [
+    {"step": 0, "x_range": (0.09, 0.11), "y_range": (-0.01, 0.01)},
+    {"step": 1000 * 24, "x_range": (0.08, 0.12), "y_range": (-0.02, 0.02)},
+    {"step": 2000 * 24, "x_range": (0.07, 0.13), "y_range": (-0.03, 0.03)},
+]
+OBJECT_OBS_NOISE = 0.005                 # [m] uniform, per axis: what the policy is told vs where the object is
+OBJECT_HALF_SCALE = {0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}   # x nominal 1.0 x 1.0 x 0.8 cm half-extents
+OBJECT_MASS_SCALE = (0.4, 2.0)           # x 12 g
+OBJECT_FRICTION = (0.8, 1.4)             # the pads' 1.5 wins on beak contacts (max rule); this is the floor's side
+
+# ── Start pose ─────────────────────────────────────────────────────────────────
+RESET_JOINT_NOISE = 0.10                 # rad, all joints (the stand net settles up to 0.14 rad off HOME)
+HEAD_RESET_RANGES = {                    # rad, offset from HOME: the head was tracking the object
+    "neck_pitch": (-0.3, 0.5),
+    "head_pitch": (-0.3, 0.6),
+    "head_yaw": (-0.5, 0.5),
+    "head_roll": (-0.2, 0.2),
+}
+
+# ── Rewards ────────────────────────────────────────────────────────────────────
+HELD_STANDING_WEIGHT = 15.0              # per second held; x0.3 in a crouch, x1 standing
+LIFT_WEIGHT = 6.0
+PINCH_WEIGHT = 2.0
+REACH_WEIGHT = 10.0                      # total over one approach (potential-based)
+MOUTH_READY_WEIGHT = 1.0
+FALL_WEIGHT = -500.0                     # x dt (0.02 s) = -10 per fall (og1 dived at the object for the reach pay)
+OBJECT_PUSHED_WEIGHT = 3.0               # self-negating
+HEAD_FLOOR_WEIGHT, HEAD_FLOOR_THRESHOLD_N = -1.5, 1.0
+JAW_FLOOR_WEIGHT, JAW_FLOOR_THRESHOLD_N = -0.5, 3.0   # the jaw plate may brush the floor
+# Overrun tax ramps up: at init std 1.0 the raw targets overrun on every step and -10 was 3/4 of the whole reward in
+# the first iterations (smoke test, 2026-12-09). The hard clamp protects the sim meanwhile.
+ACTION_OVERRUN_STAGES = [
+    {"step": 0, "weight": -2.0},
+    {"step": 500 * 24, "weight": -5.0},
+    {"step": 1000 * 24, "weight": -10.0},
+]
+JOINT_OVERSPEED_WEIGHT = 0.15            # self-negating, free below 5 rad/s
+TARGET_CLIP_MARGIN = 0.10                # rad: applied targets stay within the joint range + this
+# Smoothness comes in after the skill exists (AGENTS: no attempt tax while a hard skill is being explored).
+ACTION_RATE_STAGES = [
+    {"step": 0, "weight": -0.3},
+    {"step": 1000 * 24, "weight": -1.0},
+    {"step": 2000 * 24, "weight": -2.0},
+]
+NECK_ACTION_RATE_WEIGHT = -0.3
+
+_PHASE_TERMS = (
+    "mouth_ground_proximity", "mouth_perpendicular_to_ground", "ground_pick_return_pose_legs",
+    "ground_pick_return_pose_neck", "return_upright", "neck_vel_descent", "mouth_payload_force",
+    "head_impact_penalty",
+)
+
+
+def grasp_joint_limits() -> dict:
+    """{servo joint: (lo, hi)} on the grasp model, in layout order."""
+    import mujoco
+
+    m = get_grasp_spec().compile()
+    return {n: tuple(float(v) for v in m.jnt_range[mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)])
+            for n in _layout.JOINT_NAMES}
+
+
+def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False) -> ManagerBasedRlEnvCfg:
+    assert not rough, "object grasp is flat-floor only"
+    cfg = make_microduck_ground_pick_env_cfg(play=play, rough=False)
+
+    # ── Scene: grasp robot (MUST stay the first entity: the base reset writes qpos[:, 0:7]) + the object ──
+    cfg.scene.entities = {"robot": MICRODUCK_GRASP_ROBOT_CFG, "object": GRASP_OBJECT_CFG}
+    feet_ground_cfg, self_collision_cfg, _old_head = cfg.scene.sensors
+
+    def obj_contact(name, robot_geom):
+        return ContactSensorCfg(
+            name=name,
+            primary=ContactMatch(mode="geom", pattern=robot_geom, entity="robot"),
+            secondary=ContactMatch(mode="body", pattern="object", entity="object"),
+            fields=("found", "force"), reduce="netforce", num_slots=1,
+        )
+
+    def floor_contact(name, body, entity, fields):
+        return ContactSensorCfg(
+            name=name,
+            primary=ContactMatch(mode="body", pattern=body, entity=entity),
+            secondary=ContactMatch(mode="body", pattern="terrain"),
+            fields=fields, reduce="netforce", num_slots=1,
+        )
+
+    cfg.scene.sensors = (
+        feet_ground_cfg, self_collision_cfg,
+        floor_contact("head_floor_contact", HEAD_BODY, "robot", ("found", "force")),
+        floor_contact("jaw_floor_contact", JAW_BODY, "robot", ("found", "force")),
+        floor_contact("object_floor_contact", "object", "object", ("found",)),
+        obj_contact("object_jaw_contact", "jaw_plate_collision"),
+        obj_contact("object_upper_contact", "upper_beak_collision"),
+    )
+    cfg.sim.nconmax = 60
+    cfg.sim.mujoco.cone = "elliptic"
+    cfg.sim.mujoco.impratio = 10.0
+    cfg.episode_length_s = EPISODE_LENGTH_S
+
+    # ── Actions: 15 servos, targets hard-clamped just outside the joint ranges ──
+    limits = grasp_joint_limits()
+    jp = cfg.actions["joint_pos"]
+    assert isinstance(jp, JointPositionActionCfg)
+    jp.clip = {f"^{n}$": (lo - TARGET_CLIP_MARGIN, hi + TARGET_CLIP_MARGIN) for n, (lo, hi) in limits.items()}
+
+    # ── Command: the twist slot tells the policy where the object is ──
+    cfg.commands["twist"] = microduck_mdp.GraspTargetCommandCfg()
+
+    # ── Rewards ──
+    for name in _PHASE_TERMS:
+        cfg.rewards.pop(name)
+    # The policy owns the mouth: the command slot stays in the obs (layout), unrewarded.
+    cfg.rewards.pop("mouth_tracking")
+
+    cfg.rewards["grasp_held_standing"] = RewardTermCfg(func=microduck_mdp.grasp_held_standing,
+                                                       weight=HELD_STANDING_WEIGHT, params={"std": 0.3, "base": 0.3})
+    cfg.rewards["grasp_lift"] = RewardTermCfg(func=microduck_mdp.grasp_lift, weight=LIFT_WEIGHT,
+                                              params={"max_lift": 0.04})
+    cfg.rewards["grasp_pinch"] = RewardTermCfg(func=microduck_mdp.grasp_pinch, weight=PINCH_WEIGHT)
+    cfg.rewards["grasp_reach"] = RewardTermCfg(func=microduck_mdp.grasp_reach_progress, weight=REACH_WEIGHT,
+                                               params={"max_step": 0.01})
+    # A fall ends the episode and costs FALL_WEIGHT x dt once: as much as a whole approach pays.
+    cfg.rewards["fall"] = RewardTermCfg(func=mdp.is_terminated, weight=FALL_WEIGHT)
+    cfg.rewards["grasp_mouth_ready"] = RewardTermCfg(func=microduck_mdp.grasp_mouth_ready, weight=MOUTH_READY_WEIGHT,
+                                                     params={"std": 0.05})
+    cfg.rewards["object_pushed"] = RewardTermCfg(func=microduck_mdp.object_push_penalty, weight=OBJECT_PUSHED_WEIGHT,
+                                                 params={"max_dist": 0.04})
+    cfg.rewards["head_floor_impact"] = RewardTermCfg(
+        func=microduck_mdp.body_impact_cost, weight=HEAD_FLOOR_WEIGHT,
+        params={"sensor_name": "head_floor_contact", "threshold": HEAD_FLOOR_THRESHOLD_N})
+    cfg.rewards["jaw_floor_impact"] = RewardTermCfg(
+        func=microduck_mdp.body_impact_cost, weight=JAW_FLOOR_WEIGHT,
+        params={"sensor_name": "jaw_floor_contact", "threshold": JAW_FLOOR_THRESHOLD_N})
+    cfg.rewards["action_overrun"] = RewardTermCfg(
+        func=microduck_mdp.action_target_overrun_l1, weight=ACTION_OVERRUN_STAGES[0]["weight"],
+        params={"limits": [list(limits[n]) for n in _layout.JOINT_NAMES]})
+    cfg.rewards["joint_overspeed"] = RewardTermCfg(func=microduck_mdp.joint_overspeed_penalty,
+                                                   weight=JOINT_OVERSPEED_WEIGHT, params={"threshold": 5.0})
+    cfg.rewards["action_rate_l2"].weight = ACTION_RATE_STAGES[0]["weight"]
+    cfg.rewards["neck_action_rate_l2"].weight = NECK_ACTION_RATE_WEIGHT
+
+    # ── Observations: actor = the family's 65-D (the "command" term now reads the object offset); critic sees more ──
+    critic = cfg.observations["critic"].terms
+    critic["object_pos"] = ObservationTermCfg(func=microduck_mdp.ball_pos_in_base, params={"asset_name": "object"})
+    critic["object_vel"] = ObservationTermCfg(func=microduck_mdp.ball_vel_in_base, params={"asset_name": "object"})
+    critic["object_rel_grasp"] = ObservationTermCfg(func=microduck_mdp.object_pos_rel_grasp_point)
+    critic["object_size"] = ObservationTermCfg(func=microduck_mdp.object_size_obs)
+    critic["grasp_contacts"] = ObservationTermCfg(func=microduck_mdp.grasp_contacts_obs)
+
+    # ── Events (run in insertion order: robot resets first, object size before its placement) ──
+    cfg.events.pop("sample_mouth_payload")
+    cfg.events["reset_robot_joints"].params["position_range"] = (-RESET_JOINT_NOISE, RESET_JOINT_NOISE)
+    cfg.events["reset_head_pose"] = EventTermCfg(func=microduck_mdp.reset_head_pose_uniform, mode="reset",
+                                                 params={"ranges": dict(HEAD_RESET_RANGES)})
+    obj_geom = SceneEntityCfg("object", geom_names=("object_geom",))
+    cfg.events["object_size"] = EventTermCfg(
+        func=dr.geom_size, mode="reset",
+        params={"asset_cfg": obj_geom, "operation": "scale", "ranges": OBJECT_HALF_SCALE})
+    cfg.events["object_mass"] = EventTermCfg(          # mass and inertia scaled together (e^(2 alpha))
+        func=dr.pseudo_inertia, mode="reset",
+        params={"asset_cfg": SceneEntityCfg("object", body_names=("object",)),
+                "alpha_range": (math.log(OBJECT_MASS_SCALE[0]) / 2.0, math.log(OBJECT_MASS_SCALE[1]) / 2.0)})
+    cfg.events["object_friction"] = EventTermCfg(
+        func=dr.geom_friction, mode="reset",
+        params={"asset_cfg": obj_geom, "operation": "abs", "axes": [0], "ranges": OBJECT_FRICTION})
+    final = OBJECT_RANGE_STAGES[-1] if play else OBJECT_RANGE_STAGES[0]
+    cfg.events["reset_object"] = EventTermCfg(
+        func=microduck_mdp.reset_grasp_object, mode="reset",
+        params={"x_range": final["x_range"], "y_range": final["y_range"], "obs_noise": OBJECT_OBS_NOISE,
+                "command_name": "twist", "asset_name": "object"})
+
+    # ── Curriculum ──
+    cfg.curriculum["action_rate_weight"].params["weight_stages"] = list(ACTION_RATE_STAGES)
+    cfg.curriculum["action_overrun_weight"] = CurriculumTermCfg(
+        func=microduck_mdp.reward_weight,
+        params={"reward_name": "action_overrun", "weight_stages": list(ACTION_OVERRUN_STAGES)})
+    if not play:
+        cfg.curriculum["object_range"] = CurriculumTermCfg(
+            func=microduck_mdp.grasp_object_range_curriculum,
+            params={"event_name": "reset_object", "stages": OBJECT_RANGE_STAGES})
+    return cfg
+
+
+MicroduckObjectGraspRlCfg = copy.deepcopy(MicroduckGroundPickRlCfg)
+MicroduckObjectGraspRlCfg.algorithm.symmetry_cfg = None
+MicroduckObjectGraspRlCfg.experiment_name = "object_grasp"
+MicroduckObjectGraspRlCfg.run_name = "object_grasp"
+MicroduckObjectGraspRlCfg.max_iterations = 3000

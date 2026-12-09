@@ -42,6 +42,10 @@ from .microduck_ground_pick_env_cfg import (
     make_microduck_ground_pick_env_cfg,
     MicroduckGroundPickRlCfg,
 )
+from .microduck_object_grasp_env_cfg import (
+    make_microduck_object_grasp_env_cfg,
+    MicroduckObjectGraspRlCfg,
+)
 from .microduck_ball_kick_env_cfg import (
     make_microduck_ball_kick_env_cfg,
     MicroduckBallKickRlCfg,
@@ -155,6 +159,16 @@ register_mjlab_task(
     env_cfg=make_microduck_ground_pick_env_cfg(),
     play_env_cfg=make_microduck_ground_pick_env_cfg(play=True),
     rl_cfg=MicroduckGroundPickRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Object grasp — told where a small object lies, pick it up with the beak and stand (policy-owned mouth).
+# No -Backlash- twin yet: the box beak (robot/grasp.py) is applied on the plain ground-contact model only.
+register_mjlab_task(
+    task_id="Mjlab-ObjectGrasp-Flat-MicroDuck",
+    env_cfg=make_microduck_object_grasp_env_cfg(),
+    play_env_cfg=make_microduck_object_grasp_env_cfg(play=True),
+    rl_cfg=MicroduckObjectGraspRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

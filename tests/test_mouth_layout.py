@@ -102,6 +102,9 @@ def test_a_new_layout_checkpoint_is_not_extended():
 
 
 _MICRODUCK_TASKS = [t for t in list_tasks() if "MicroDuck" in t]
+# Tasks whose policy drives the mouth itself (exported with `--mouth policy`): they keep the mouth command obs slot
+# but do not track it.
+_POLICY_OWNED_MOUTH_TASKS = {"Mjlab-ObjectGrasp-Flat-MicroDuck"}
 
 
 @pytest.mark.parametrize("task", _MICRODUCK_TASKS)
@@ -112,7 +115,10 @@ def test_every_task_has_the_mouth_command_last(task):
     assert "mouth" in cfg.commands
     lo, hi = cfg.commands["mouth"].ranges[0]
     assert (lo, hi) == pytest.approx((layout.MOUTH_CLOSED, layout.MOUTH_OPEN))
-    assert cfg.rewards["mouth_tracking"].weight > 0
+    if task in _POLICY_OWNED_MOUTH_TASKS:
+        assert "mouth_tracking" not in cfg.rewards   # the slot stays (layout), the policy decides when to bite
+    else:
+        assert cfg.rewards["mouth_tracking"].weight > 0
 
 
 def test_symmetry_tables_mirror_the_65d_layout():
