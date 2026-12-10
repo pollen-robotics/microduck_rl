@@ -56,6 +56,8 @@ def main():
     p.add_argument("--video", default=None, help="write an MP4 of env 0 (sets --num-envs 1)")
     p.add_argument("--episodes", type=int, default=3, help="episodes in the video")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--miss", action="store_true", help="every episode is told a position up to 5 cm off")
+    p.add_argument("--shape", default=None, help="only this object: object | object_cyl | object_roll | object_ball | object_bar")
     p.add_argument("--standup-test", action="store_true",
                    help="once the object is held, script legs + neck back to HOME (mouth action frozen)")
     p.add_argument("--standup-s", type=float, default=1.5)
@@ -69,6 +71,12 @@ def main():
     cfg.curriculum.pop("object_range", None)
     st = og.OBJECT_RANGE_STAGES[args.stage]
     cfg.events["reset_object"].params.update(x_range=st["x_range"], y_range=st["y_range"])
+    cfg.events["reset_object"].params.update(miss_prob=1.0 if args.miss else 0.0)
+    if args.shape:   # one shape only (entity name, see robot/grasp.py GRASP_OBJECTS)
+        objs = cfg.events["reset_object"].params["objects"]
+        assert args.shape in objs, list(objs)
+        for name, o in objs.items():
+            o["prob"] = 1.0 if name == args.shape else 0.0
     if args.video:
         cfg.viewer.height, cfg.viewer.width = 720, 960
         cfg.viewer.distance, cfg.viewer.elevation = 0.55, -12.0
@@ -173,6 +181,8 @@ def main():
         tot["held_end"] += int(held.sum())
         tot["standing_end"] += int((held & (stand_err < 0.25)).sum())
         tot["fell"] += int((~alive).sum())
+        tot["missed"] = tot.get("missed", 0) + int((~held & alive).sum())
+        tot["missed_standing"] = tot.get("missed_standing", 0) + int((~held & alive & (stand_err < 0.25)).sum())
         tot["pinched"] += int(pinched.sum())
         tot["lifted"] += int(lifted.sum())
         tot["pushed"] += int((pushed > 0.02).sum())
@@ -187,6 +197,7 @@ def main():
           f"x {st['x_range']} y {st['y_range']}")
     print(f"  object held at the end              {tot['held_end']}/{n}")
     print(f"  held AND back to standing (<0.25 rad) {tot['standing_end']}/{n}")
+    print(f"  not held, back to standing          {tot['missed_standing']}/{tot['missed']} that ended without it")
     print(f"  held at some point                  {tot['lifted']}/{n}")
     print(f"  both pads touched it at some point  {tot['pinched']}/{n}")
     print(f"  object pushed > 2 cm on the floor   {tot['pushed']}/{n}")

@@ -7998,14 +7998,47 @@ class GraspTargetCommandCfg(CommandTermCfg):
         return GraspTargetCommand(self, env)
 
 
-def _og_object_half(env: ManagerBasedRlEnv, asset_name: str) -> torch.Tensor:
-    """(num_envs, 3) half-extents of the object's box geom (per env once dr.geom_size expanded the field)."""
-    obj: Entity = env.scene[asset_name]
+def _og_objects(env: ManagerBasedRlEnv) -> list:
+    """Names of the graspable object entities: "object" and every "object_*" (one shape each). Each env uses ONE of
+    them per episode (``_og_active``); the others are parked on the floor out of reach."""
+    c = _og_cache(env)
+    if "objects" not in c:
+        c["objects"] = [n for n in env.scene.entities if n == "object" or n.startswith("object_")]
+    return c["objects"]
+
+
+def _og_active(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """(num_envs,) index into ``_og_objects`` of the object this env is grasping."""
+    c = _og_cache(env)
+    if "object_active" not in c:
+        c["object_active"] = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+    return c["object_active"]
+
+
+def _og_pick(env: ManagerBasedRlEnv, per_object: list) -> torch.Tensor:
+    """Per-object tensors [(num_envs, ...)] -> the active object's."""
+    if len(per_object) == 1:
+        return per_object[0]
+    return torch.stack(per_object, dim=1)[torch.arange(env.num_envs, device=env.device), _og_active(env)]
+
+
+def _og_geom_size(env: ManagerBasedRlEnv, name: str) -> torch.Tensor:
+    obj: Entity = env.scene[name]
     gid = int(obj.indexing.geom_ids[0])
     gs = env.sim.model.geom_size
     if gs.dim() == 3:
         return gs[:, gid, :]
     return gs[gid].unsqueeze(0).expand(env.num_envs, 3)
+
+
+def _og_object_half(env: ManagerBasedRlEnv, asset_name: str | None = None) -> torch.Tensor:
+    """(num_envs, 3) MuJoCo size of the active object's geom (per env once dr.geom_size expanded the field): box
+    half-extents, cylinder (radius, half-length, -), sphere (radius, -, -)."""
+    return _og_pick(env, [_og_geom_size(env, n) for n in _og_objects(env)])
+
+
+def _og_object_pos(env: ManagerBasedRlEnv) -> torch.Tensor:
+    return _og_pick(env, [env.scene[n].data.root_link_pos_w for n in _og_objects(env)])
 
 
 def reset_grasp_object(
@@ -8016,16 +8049,27 @@ def reset_grasp_object(
     obs_noise: float = 0.005,
     command_name: str = "twist",
     asset_name: str = "object",
+    objects: dict | None = None,
+    miss_prob: float = 0.0,
+    miss_noise: float = 0.05,
 ):
     """Lay the object on the floor at a uniform offset in front of the robot (heading frame), random yaw, and tell the
     policy where it is: the offset + uniform detection noise (``obs_noise``, per axis) goes into the grasp-target
     command. Reads the robot root from qpos, so register AFTER the robot reset events and the object size DR.
-    ``x_range`` / ``y_range`` are widened by ``grasp_object_range_curriculum``."""
+    ``x_range`` / ``y_range`` are widened by ``grasp_object_range_curriculum``.
+
+    ``objects`` = {entity name: {"prob": p, "rest": index of the geom size that is its resting half-height,
+    "lying": cylinder laid on its side}}: each env draws ONE shape per episode, the others are parked on the floor
+    0.6 m away. Default: the single box ``asset_name``."""
     if env_ids is None or len(env_ids) == 0:
         return
     env_ids = env_ids.to(env.device)
     robot: Entity = env.scene["robot"]
-    obj: Entity = env.scene[asset_name]
+    names = _og_objects(env)
+    objects = objects or {asset_name: {"prob": 1.0, "rest": 2, "lying": False}}
+    probs = torch.tensor([float(objects.get(nm, {}).get("prob", 0.0)) for nm in names], device=env.device)
+    active = torch.multinomial(probs / probs.sum(), len(env_ids), replacement=True)
+    _og_active(env)[env_ids] = active
     root = env.sim.data.qpos[env_ids][:, robot.indexing.free_joint_q_adr]
     qw, qx, qy, qz = root[:, 3], root[:, 4], root[:, 5], root[:, 6]
     yaw = torch.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
@@ -8034,18 +8078,34 @@ def reset_grasp_object(
     lo = torch.tensor([x_range[0], y_range[0]], device=env.device)
     hi = torch.tensor([x_range[1], y_range[1]], device=env.device)
     off = lo + (hi - lo) * torch.rand(n, 2, device=env.device)
-    half = _og_object_half(env, asset_name)[env_ids]
-    pose = torch.zeros(n, 7, device=env.device)
-    pose[:, 0] = root[:, 0] + cy * off[:, 0] - sy * off[:, 1]
-    pose[:, 1] = root[:, 1] + sy * off[:, 0] + cy * off[:, 1]
-    pose[:, 2] = _env_origin_z(env, env_ids) + half[:, 2] + 0.0005
     oyaw = (torch.rand(n, device=env.device) * 2 - 1) * math.pi
-    pose[:, 3] = torch.cos(oyaw / 2)
-    pose[:, 6] = torch.sin(oyaw / 2)
-    obj.write_root_link_pose_to_sim(pose, env_ids)
-    obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids)
-    _og_buffer(env, "object_spawn", 3)[env_ids] = pose[:, :3]
-    noise = (torch.rand(n, 2, device=env.device) * 2 - 1) * obs_noise
+    floor_z = _env_origin_z(env, env_ids)
+    spawn = _og_buffer(env, "object_spawn", 3)
+    for k, nm in enumerate(names):
+        spec = objects.get(nm, {"rest": 2, "lying": False})
+        obj: Entity = env.scene[nm]
+        here = active == k
+        pose = torch.zeros(n, 7, device=env.device)
+        # the active one in front of the robot, the others parked out of reach (they stay in the world: MuJoCo Warp
+        # shares one model across envs, a shape cannot be switched off per env)
+        px = torch.where(here, off[:, 0], torch.full_like(off[:, 0], 0.6 + 0.12 * k))
+        py = torch.where(here, off[:, 1], torch.full_like(off[:, 1], 0.6))
+        pose[:, 0] = root[:, 0] + cy * px - sy * py
+        pose[:, 1] = root[:, 1] + sy * px + cy * py
+        pose[:, 2] = floor_z + _og_geom_size(env, nm)[env_ids][:, int(spec["rest"])] + 0.0005
+        ch, sh = torch.cos(oyaw / 2), torch.sin(oyaw / 2)
+        if spec.get("lying"):      # cylinder axis (local z) laid horizontal, then yawed: q_yaw * q_x90
+            r = math.sqrt(0.5)
+            pose[:, 3], pose[:, 4], pose[:, 5], pose[:, 6] = ch * r, ch * r, sh * r, sh * r
+        else:
+            pose[:, 3], pose[:, 6] = ch, sh
+        obj.write_root_link_pose_to_sim(pose, env_ids)
+        obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids)
+        spawn[env_ids[here]] = pose[here][:, :3]
+    # ``miss_prob`` of the episodes are told a position up to ``miss_noise`` off: on the robot (2026-12-10) a cap
+    # 3-4 cm nearer than declared left it head-down on the floor for the whole move
+    amp = torch.where(torch.rand(n, 1, device=env.device) < miss_prob, miss_noise, obs_noise)
+    noise = (torch.rand(n, 2, device=env.device) * 2 - 1) * amp
     env.command_manager.get_term(command_name).set_target(env_ids, off + noise)
 
 
@@ -8128,13 +8188,15 @@ def grasp_state(
     key = (env.common_step_counter, asset_name)
     if c.get("grasp_state_key") == key:
         return c["grasp_state"]
-    obj: Entity = env.scene[asset_name]
     s = env.scene.sensors
-    jaw = s[jaw_sensor].data.found.reshape(env.num_envs, -1).sum(-1) > 0
-    upper = s[upper_sensor].data.found.reshape(env.num_envs, -1).sum(-1) > 0
-    floor = s[floor_sensor].data.found.reshape(env.num_envs, -1).sum(-1) > 0
+
+    def found(suffix):   # sensors are named <object entity>_<suffix>; the active object's is the one that counts
+        return _og_pick(env, [s[f"{nm}_{suffix}"].data.found.reshape(env.num_envs, -1).sum(-1) > 0
+                              for nm in _og_objects(env)])
+
+    jaw, upper, floor = found("jaw_contact"), found("upper_contact"), found("floor_contact")
     spawn = _og_buffer(env, "object_spawn", 3)
-    pos = obj.data.root_link_pos_w
+    pos = _og_object_pos(env)
     lift = pos[:, 2] - spawn[:, 2]
     pinched = jaw & upper
     # og3 (2026-12-09) held the block in a head-tripod: head on the floor carrying 3.2 N in 503/503 holding episodes,
@@ -8237,6 +8299,28 @@ def grasp_held_standing(
     return st["held"].float() * (base + (1.0 - base) * stand)
 
 
+def grasp_stand_after(
+    env: ManagerBasedRlEnv,
+    t_after: float = 2.5,
+    std: float = 0.3,
+    joint_indices: list | None = None,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+    """Back on its feet in the standing pose once ``t_after`` seconds of the episode have passed, object or not
+    (Gaussian of the joint error to HOME, legs + neck; feet-only support, trunk within 20 deg of upright). What a
+    miss should end in: on the robot a missed bite left it leaning on its head until the skill timed out. Paid on
+    top of ``grasp_held_standing`` when it holds the object, so weight it well below that one: standing without
+    trying must stay the worse deal."""
+    st = grasp_state(env)
+    asset: Entity = env.scene[asset_cfg.name]
+    idx = list(joint_indices) if joint_indices is not None else list(_layout.LEGS + _layout.NECK)
+    err = (_servo_joint_pos(env, asset) - _servo_default_joint_pos(env, asset))[:, idx]
+    stand = torch.exp(-err.pow(2).mean(-1) / (std * std))
+    up = -asset.data.projected_gravity_b[:, 2] > math.cos(math.radians(20.0))
+    late = env.episode_length_buf.float() * env.step_dt >= t_after
+    return (late & up & ~st["propped"]).float() * stand
+
+
 def object_push_penalty(env: ManagerBasedRlEnv, max_dist: float = 0.04, asset_name: str = "object") -> torch.Tensor:
     """-min(horizontal displacement of the object from where it lay, max_dist) / max_dist while it is on the floor.
     Self-negating (<= 0): POSITIVE weight. Prices what a frontal or sideways approach does (push the object away) and
@@ -8279,10 +8363,39 @@ def action_target_overrun_l1(
 def object_pos_rel_grasp_point(env: ManagerBasedRlEnv, asset_name: str = "object") -> torch.Tensor:
     """CRITIC-ONLY: object position minus grasp point, in the robot base frame."""
     robot: Entity = env.scene["robot"]
-    obj: Entity = env.scene[asset_name]
-    rel = obj.data.root_link_pos_w - _og_grasp_point(env)
+    rel = _og_object_pos(env) - _og_grasp_point(env)
     rot = matrix_from_quat(robot.data.root_link_quat_w)
     return torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1)
+
+
+def grasp_object_pos_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """CRITIC-ONLY: the active object's position relative to the robot root, in the base frame."""
+    robot: Entity = env.scene["robot"]
+    rel = _og_object_pos(env) - robot.data.root_link_pos_w
+    rot = matrix_from_quat(robot.data.root_link_quat_w)
+    return torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1)
+
+
+def grasp_object_vel_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """CRITIC-ONLY: the active object's linear velocity in the base frame."""
+    robot: Entity = env.scene["robot"]
+    vel = _og_pick(env, [env.scene[n].data.root_link_lin_vel_w for n in _og_objects(env)])
+    rot = matrix_from_quat(robot.data.root_link_quat_w)
+    return torch.bmm(rot.transpose(1, 2), vel.unsqueeze(-1)).squeeze(-1)
+
+
+def held_stillness_penalty(env: ManagerBasedRlEnv, joint_indices: list | None = None,
+                           asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG) -> torch.Tensor:
+    """-mean |joint speed| of legs + neck while the object is held and the robot is up (trunk within 20 deg of
+    upright). Self-negating (<= 0): POSITIVE weight. og5 (2026-12-10) started oscillating while standing with the
+    block after iteration 2250 (0.03 -> 0.8 rad/s); the move itself is not charged (it is over in ~1 s and the block
+    is only held, upright, at its end)."""
+    st = grasp_state(env)
+    asset: Entity = env.scene[asset_cfg.name]
+    idx = list(joint_indices) if joint_indices is not None else list(_layout.LEGS + _layout.NECK)
+    speed = asset.data.joint_vel[:, _servo_joint_ids(env, asset)][:, idx].abs().mean(-1)
+    up = -asset.data.projected_gravity_b[:, 2] > math.cos(math.radians(20.0))
+    return -(st["held"] & up).float() * speed
 
 
 def object_size_obs(env: ManagerBasedRlEnv, asset_name: str = "object") -> torch.Tensor:

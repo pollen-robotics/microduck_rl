@@ -128,3 +128,50 @@ GRASP_OBJECT_CFG = EntityCfg(
     spec_fn=get_grasp_object_spec,
     init_state=EntityCfg.InitialStateCfg(pos=(0.15, 0.0, OBJECT_HALF[2])),
 )
+
+# ── More shapes (og6, 2026-12-10) ──────────────────────────────────────────────
+# One entity per shape; each env grasps ONE of them per episode and the others are parked out of reach
+# (mdp.reset_grasp_object). "rest" = index of the geom size that is the resting half-height, "lying" = cylinder on
+# its side, "scale" = per-axis dr.geom_size ranges, "prob" = share of episodes.
+#   object       box 2.0 x 2.0 x 1.6 cm, 12 g (the og1-og5 object)
+#   object_cyl   upright cylinder, 2.2 cm across, 1.8 cm tall, 10 g (bottle cap, stack of coins)
+#   object_roll  cylinder on its side, 1.6 cm across, 4.4 cm long, 18 g (AA battery, marker): it rolls
+#   object_ball  sphere, 2.2 cm, 8 g
+#   object_bar   bar 1.2 x 6.0 x 1.2 cm, 10 g (pen piece, stick): random yaw puts it along or across the beak
+_B, _C, _S = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE
+GRASP_OBJECTS = {
+    "object": dict(type=_B, size=OBJECT_HALF, mass=OBJECT_MASS, rest=2, lying=False, prob=0.3,
+                   scale={0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}),
+    "object_cyl": dict(type=_C, size=(0.011, 0.009, 0.0), mass=0.010, rest=1, lying=False, prob=0.2,
+                       scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
+    "object_roll": dict(type=_C, size=(0.008, 0.022, 0.0), mass=0.018, rest=0, lying=True, prob=0.2,
+                        scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
+    "object_ball": dict(type=_S, size=(0.011, 0.0, 0.0), mass=0.008, rest=0, lying=False, prob=0.15,
+                        scale={0: (0.7, 1.3)}),
+    "object_bar": dict(type=_B, size=(0.006, 0.030, 0.006), mass=0.010, rest=2, lying=False, prob=0.15,
+                       scale={0: (0.7, 1.4), 1: (0.6, 1.2), 2: (0.7, 1.4)}),
+}
+_OBJECT_RGBA = {"object": [0.15, 0.45, 0.95, 1.0], "object_cyl": [0.95, 0.55, 0.15, 1.0],
+                "object_roll": [0.2, 0.75, 0.35, 1.0], "object_ball": [0.9, 0.25, 0.3, 1.0],
+                "object_bar": [0.65, 0.4, 0.9, 1.0]}
+
+
+def get_grasp_shape_spec(name: str) -> mujoco.MjSpec:
+    """The free body ``name`` with one geom ``<name>_geom`` (for "object": the og1-og5 box, same names)."""
+    o = GRASP_OBJECTS[name]
+    spec = mujoco.MjSpec()
+    body = spec.worldbody.add_body(name=name, pos=[0.6, 0.6, 0.02])
+    body.add_freejoint(name=f"{name}_free")
+    size = [v for v in o["size"] if v > 0] if o["type"] != _B else list(o["size"])
+    body.add_geom(name=f"{name}_geom", type=o["type"], size=size, mass=o["mass"], rgba=_OBJECT_RGBA[name],
+                  condim=4, friction=[1.2, 0.02, 0.0001])
+    return spec
+
+
+def grasp_object_cfgs() -> dict:
+    """{entity name: EntityCfg} for every shape."""
+    import functools
+
+    return {n: EntityCfg(spec_fn=functools.partial(get_grasp_shape_spec, n),
+                         init_state=EntityCfg.InitialStateCfg(pos=(0.6 + 0.12 * k, 0.6, 0.02)))
+            for k, n in enumerate(GRASP_OBJECTS)}

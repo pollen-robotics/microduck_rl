@@ -35,7 +35,8 @@ from mjlab.tasks.velocity import mdp
 
 from mjlab_microduck import layout as _layout
 from mjlab_microduck.robot.grasp import (
-    GRASP_OBJECT_CFG,
+    GRASP_OBJECTS,
+    grasp_object_cfgs,
     HEAD_BODY,
     JAW_BODY,
     MICRODUCK_GRASP_ROBOT_CFG,
@@ -57,7 +58,9 @@ OBJECT_RANGE_STAGES = [
     {"step": 1000 * 24, "x_range": (0.08, 0.12), "y_range": (-0.02, 0.02)},
     {"step": 2000 * 24, "x_range": (0.07, 0.13), "y_range": (-0.03, 0.03)},
 ]
-OBJECT_OBS_NOISE = 0.005                 # [m] uniform, per axis: what the policy is told vs where the object is
+OBJECT_MISS_PROB = 0.15                  # share of episodes told a position up to OBJECT_MISS_NOISE off
+OBJECT_MISS_NOISE = 0.05
+OBJECT_OBS_NOISE = 0.020                 # [m] uniform, per axis: what the policy is told vs where the object is
 OBJECT_HALF_SCALE = {0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}   # x nominal 1.0 x 1.0 x 0.8 cm half-extents
 OBJECT_MASS_SCALE = (0.4, 2.0)           # x 12 g
 OBJECT_FRICTION = (0.8, 1.4)             # the pads' 1.5 wins on beak contacts (max rule); this is the floor's side
@@ -80,6 +83,13 @@ LIFT_FULL_M = 0.15
 PINCH_WEIGHT = 2.0
 REACH_WEIGHT = 10.0                      # total over one approach (potential-based)
 MOUTH_READY_WEIGHT = 1.0
+# Self-negating: -mean |joint speed| while holding, upright. og5 oscillated at 0.8 rad/s after iteration 2250; at this
+# weight that costs 2.4/s against 15/s for holding, a calm stand (0.03 rad/s) 0.1/s.
+HELD_STILL_WEIGHT = 3.0
+# Standing again after STAND_AFTER_S, object or not: 4/s against 15/s for holding, so a miss ends on its feet and
+# not trying stays the worse deal (og7, after the first robot test).
+STAND_AFTER_WEIGHT = 4.0
+STAND_AFTER_S = 2.5
 FALL_WEIGHT = -500.0                     # x dt (0.02 s) = -10 per fall (og1 dived at the object for the reach pay)
 OBJECT_PUSHED_WEIGHT = 3.0               # self-negating
 HEAD_FLOOR_WEIGHT, HEAD_FLOOR_THRESHOLD_N = -1.5, 1.0
@@ -122,14 +132,14 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     cfg = make_microduck_ground_pick_env_cfg(play=play, rough=False)
 
     # ── Scene: grasp robot (MUST stay the first entity: the base reset writes qpos[:, 0:7]) + the object ──
-    cfg.scene.entities = {"robot": MICRODUCK_GRASP_ROBOT_CFG, "object": GRASP_OBJECT_CFG}
+    cfg.scene.entities = {"robot": MICRODUCK_GRASP_ROBOT_CFG, **grasp_object_cfgs()}
     feet_ground_cfg, self_collision_cfg, _old_head = cfg.scene.sensors
 
-    def obj_contact(name, robot_geom):
+    def obj_contact(name, robot_geom, obj):
         return ContactSensorCfg(
             name=name,
             primary=ContactMatch(mode="geom", pattern=robot_geom, entity="robot"),
-            secondary=ContactMatch(mode="body", pattern="object", entity="object"),
+            secondary=ContactMatch(mode="body", pattern=obj, entity=obj),
             fields=("found", "force"), reduce="netforce", num_slots=1,
         )
 
@@ -145,11 +155,13 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
         feet_ground_cfg, self_collision_cfg,
         floor_contact("head_floor_contact", HEAD_BODY, "robot", ("found", "force")),
         floor_contact("jaw_floor_contact", JAW_BODY, "robot", ("found", "force")),
-        floor_contact("object_floor_contact", "object", "object", ("found",)),
-        obj_contact("object_jaw_contact", "jaw_plate_collision"),
-        obj_contact("object_upper_contact", "upper_beak_collision"),
+        # per shape: <entity>_floor_contact / _jaw_contact / _upper_contact (mdp.grasp_state reads the active one)
+        *[sensor for o in GRASP_OBJECTS for sensor in (
+            floor_contact(f"{o}_floor_contact", o, o, ("found",)),
+            obj_contact(f"{o}_jaw_contact", "jaw_plate_collision", o),
+            obj_contact(f"{o}_upper_contact", "upper_beak_collision", o))],
     )
-    cfg.sim.nconmax = 60
+    cfg.sim.nconmax = 100          # + the parked shapes resting on the floor
     cfg.sim.mujoco.cone = "elliptic"
     cfg.sim.mujoco.impratio = 10.0
     cfg.episode_length_s = EPISODE_LENGTH_S
@@ -178,6 +190,9 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
                                                params={"max_step": 0.01})
     # A fall ends the episode and costs FALL_WEIGHT x dt once: as much as a whole approach pays.
     cfg.rewards["fall"] = RewardTermCfg(func=mdp.is_terminated, weight=FALL_WEIGHT)
+    cfg.rewards["stand_after"] = RewardTermCfg(func=microduck_mdp.grasp_stand_after, weight=STAND_AFTER_WEIGHT,
+                                               params={"t_after": STAND_AFTER_S, "std": 0.3})
+    cfg.rewards["held_still"] = RewardTermCfg(func=microduck_mdp.held_stillness_penalty, weight=HELD_STILL_WEIGHT)
     cfg.rewards["grasp_mouth_ready"] = RewardTermCfg(func=microduck_mdp.grasp_mouth_ready, weight=MOUTH_READY_WEIGHT,
                                                      params={"std": 0.05})
     cfg.rewards["object_pushed"] = RewardTermCfg(func=microduck_mdp.object_push_penalty, weight=OBJECT_PUSHED_WEIGHT,
@@ -198,8 +213,8 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
 
     # ── Observations: actor = the family's 65-D (the "command" term now reads the object offset); critic sees more ──
     critic = cfg.observations["critic"].terms
-    critic["object_pos"] = ObservationTermCfg(func=microduck_mdp.ball_pos_in_base, params={"asset_name": "object"})
-    critic["object_vel"] = ObservationTermCfg(func=microduck_mdp.ball_vel_in_base, params={"asset_name": "object"})
+    critic["object_pos"] = ObservationTermCfg(func=microduck_mdp.grasp_object_pos_in_base)
+    critic["object_vel"] = ObservationTermCfg(func=microduck_mdp.grasp_object_vel_in_base)
     critic["object_rel_grasp"] = ObservationTermCfg(func=microduck_mdp.object_pos_rel_grasp_point)
     critic["object_size"] = ObservationTermCfg(func=microduck_mdp.object_size_obs)
     critic["grasp_contacts"] = ObservationTermCfg(func=microduck_mdp.grasp_contacts_obs)
@@ -209,22 +224,25 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     cfg.events["reset_robot_joints"].params["position_range"] = (-RESET_JOINT_NOISE, RESET_JOINT_NOISE)
     cfg.events["reset_head_pose"] = EventTermCfg(func=microduck_mdp.reset_head_pose_uniform, mode="reset",
                                                  params={"ranges": dict(HEAD_RESET_RANGES)})
-    obj_geom = SceneEntityCfg("object", geom_names=("object_geom",))
-    cfg.events["object_size"] = EventTermCfg(
-        func=dr.geom_size, mode="reset",
-        params={"asset_cfg": obj_geom, "operation": "scale", "ranges": OBJECT_HALF_SCALE})
-    cfg.events["object_mass"] = EventTermCfg(          # mass and inertia scaled together (e^(2 alpha))
-        func=dr.pseudo_inertia, mode="reset",
-        params={"asset_cfg": SceneEntityCfg("object", body_names=("object",)),
-                "alpha_range": (math.log(OBJECT_MASS_SCALE[0]) / 2.0, math.log(OBJECT_MASS_SCALE[1]) / 2.0)})
-    cfg.events["object_friction"] = EventTermCfg(
-        func=dr.geom_friction, mode="reset",
-        params={"asset_cfg": obj_geom, "operation": "abs", "axes": [0], "ranges": OBJECT_FRICTION})
+    for o, spec in GRASP_OBJECTS.items():
+        geom = SceneEntityCfg(o, geom_names=(f"{o}_geom",))
+        cfg.events[f"{o}_size"] = EventTermCfg(
+            func=dr.geom_size, mode="reset",
+            params={"asset_cfg": geom, "operation": "scale", "ranges": dict(spec["scale"])})
+        cfg.events[f"{o}_mass"] = EventTermCfg(          # mass and inertia scaled together (e^(2 alpha))
+            func=dr.pseudo_inertia, mode="reset",
+            params={"asset_cfg": SceneEntityCfg(o, body_names=(o,)),
+                    "alpha_range": (math.log(OBJECT_MASS_SCALE[0]) / 2.0, math.log(OBJECT_MASS_SCALE[1]) / 2.0)})
+        cfg.events[f"{o}_friction"] = EventTermCfg(
+            func=dr.geom_friction, mode="reset",
+            params={"asset_cfg": geom, "operation": "abs", "axes": [0], "ranges": OBJECT_FRICTION})
     final = OBJECT_RANGE_STAGES[-1] if play else OBJECT_RANGE_STAGES[0]
     cfg.events["reset_object"] = EventTermCfg(
         func=microduck_mdp.reset_grasp_object, mode="reset",
         params={"x_range": final["x_range"], "y_range": final["y_range"], "obs_noise": OBJECT_OBS_NOISE,
-                "command_name": "twist", "asset_name": "object"})
+                "miss_prob": 0.0 if play else OBJECT_MISS_PROB, "miss_noise": OBJECT_MISS_NOISE,
+                "command_name": "twist",
+                "objects": {o: {k: v[k] for k in ("prob", "rest", "lying")} for o, v in GRASP_OBJECTS.items()}})
 
     # ── Curriculum ──
     cfg.curriculum["action_rate_weight"].params["weight_stages"] = list(ACTION_RATE_STAGES)
