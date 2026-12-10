@@ -140,3 +140,14 @@ def test_object_range_widens_and_play_uses_the_final_one():
     order = list(train.events)
     assert order.index("reset_base") < order.index("object_size") < order.index("reset_object")
     assert order.index("reset_robot_joints") < order.index("reset_head_pose")
+
+
+def test_held_needs_feet_only_support():
+    """og3 held the block in a head-tripod: the gate's sensors must exist, or it is silently open."""
+    import inspect
+
+    cfg = load_env_cfg(TASK)
+    sensors = {s.name for s in cfg.scene.sensors}
+    gate = inspect.signature(microduck_mdp.grasp_state).parameters["support_sensors"].default
+    assert gate and set(gate) <= sensors
+    assert cfg.rewards["grasp_lift"].params["max_lift"] == og.LIFT_FULL_M > 0.10

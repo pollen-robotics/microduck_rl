@@ -56,6 +56,10 @@ def main():
     p.add_argument("--video", default=None, help="write an MP4 of env 0 (sets --num-envs 1)")
     p.add_argument("--episodes", type=int, default=3, help="episodes in the video")
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--standup-test", action="store_true",
+                   help="once the object is held, script legs + neck back to HOME (mouth action frozen)")
+    p.add_argument("--standup-s", type=float, default=1.5)
+    p.add_argument("--verbose", action="store_true", help="per-joint targets, positions and torques of the holders")
     args = p.parse_args()
 
     cfg = load_env_cfg(TASK)
@@ -80,6 +84,7 @@ def main():
         env._offline_renderer._cfg.azimuth = math.degrees(math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))) + offset_deg
 
     frames = []
+    bite = {}
     tot = dict(n=0, held_end=0, standing_end=0, fell=0, pinched=0, lifted=0, pushed=0)
     for ep in range(args.episodes if args.video else 1):
         obs, _ = env.reset()
@@ -91,17 +96,52 @@ def main():
         pushed = torch.zeros(N, device=env.device)
         held = torch.zeros_like(alive)
         stand_err = torch.zeros(N, device=env.device)
+        hold_steps = torch.zeros(N, device=env.device)
+        z = torch.zeros(N, device=env.device)
+        wob = dict(n=0, jv=z.clone(), w=z.clone(), da=z.clone(), prev=None)
+        t_up = torch.full((N,), -1.0, device=env.device)        # steps since the scripted stand-up started
+        a_latch = torch.zeros(N, layout.ACTION_LEN, device=env.device)
+        body = list(layout.LEGS + layout.NECK)
         for _ in range(steps):
-            obs, _, term, trunc, _ = env.step(policy(obs["actor"]))
+            act = policy(obs["actor"])
+            if args.standup_test:
+                # Diagnostic: once held for 0.3 s, legs + neck go back to HOME (action 0) over --standup-s, the mouth
+                # keeps the action it had. Does the bite survive a stand-up at all?
+                start = (hold_steps * env.step_dt >= 0.3) & (t_up < 0)
+                a_latch[start] = act[start]
+                t_up[start] = 0.0
+                on = t_up >= 0
+                k = torch.clamp(t_up * env.step_dt / args.standup_s, 0.0, 1.0).unsqueeze(-1)
+                scripted = a_latch.clone()
+                scripted[:, body] = a_latch[:, body] * (1.0 - k)
+                act = torch.where(on.unsqueeze(-1), scripted, act)
+                t_up[on] += 1.0
+            obs, _, term, trunc, _ = env.step(act)
+            hold_steps = torch.where(microduck_mdp.grasp_state(env)["held"], hold_steps + 1, torch.zeros_like(hold_steps))
             s = microduck_mdp.grasp_state(env)
             alive &= ~term
             pinched |= alive & s["pinched"]
+            pin = alive & s["pinched"]
+            sens = env.scene.sensors
+            hf = sens["head_floor_contact"].data.found.reshape(N, -1).sum(-1) > 0
+            jf = sens["jaw_floor_contact"].data.found.reshape(N, -1).sum(-1) > 0
+            for k, v in (("pin", pin), ("pin_head", pin & hf), ("pin_jaw", pin & jf), ("pin_objfloor", pin & s["floor"]),
+                         ("pin_free", pin & ~hf & ~jf & ~s["floor"])):
+                bite[k] = bite.get(k, 0) + int(v.sum())
+            bite["lift_max"] = max(bite.get("lift_max", 0.0), float((s["lift"] * pin).max()))
             lifted |= alive & s["held"]
             pushed = torch.where(alive & s["floor"], torch.maximum(pushed, s["push"]), pushed)
             held = alive & s["held"]
             idx = list(layout.LEGS + layout.NECK)
             err = (microduck_mdp._servo_joint_pos(env, robot) - microduck_mdp._servo_default_joint_pos(env, robot))[:, idx]
             stand_err = err.abs().max(-1).values
+            if env.episode_length_buf[0] >= steps - int(2.0 / env.step_dt):   # last 2 s: how still is the stand?
+                jv = robot.data.joint_vel[:, microduck_mdp._servo_joint_ids(env, robot)][:, body]
+                wob["n"] += 1
+                wob["jv"] += jv.abs().mean(-1)
+                wob["w"] += robot.data.root_link_ang_vel_b.norm(dim=-1)
+                wob["da"] += (act - wob["prev"]).abs().mean(-1) if wob["n"] > 1 else 0.0
+                wob["prev"] = act.clone()
             if args.video:
                 frames.append(env.render())
         if held.any():   # how far from the standing pose the holders end, and on which joint
@@ -111,6 +151,24 @@ def main():
             worst = sorted(zip(e.mean(0).tolist(), names), reverse=True)[:4]
             print(f"  end pose of holders, largest joint error [rad]: p10 {q[0]:.2f} median {q[1]:.2f} p90 {q[2]:.2f}; "
                   + ", ".join(f"{n} {v:.2f}" for v, n in worst))
+        if held.any() and args.verbose:   # per joint: last target offset, actual offset from HOME, actuator torque
+            a = act[held].mean(0).tolist()
+            q = (microduck_mdp._servo_joint_pos(env, robot) - microduck_mdp._servo_default_joint_pos(env, robot))[held].mean(0).tolist()
+            tq = robot.data.actuator_force[held].mean(0).tolist()
+            tilt = torch.rad2deg(torch.acos((-robot.data.projected_gravity_b[held, 2]).clamp(-1, 1))).mean().item()
+            print(f"  holders: trunk tilt {tilt:.0f} deg, trunk z {robot.data.root_link_pos_w[held, 2].mean().item():.3f} m")
+            for sn in ("head_floor_contact", "jaw_floor_contact", "feet_ground_contact"):
+                d = env.scene.sensors[sn].data
+                f = d.force.reshape(N, -1, 3)[held].norm(dim=-1).sum(-1)
+                print(f"    {sn:20s} touching {int((d.found.reshape(N, -1)[held].sum(-1) > 0).sum())}/{int(held.sum())}"
+                      f"  mean force {f.mean().item():.2f} N")
+            for i, n in enumerate(layout.JOINT_NAMES):
+                print(f"    {n:18s} target {a[i]:+.2f}  actual {q[i]:+.2f}  torque {tq[i]:+.3f} N.m")
+        if held.any() and wob["n"]:
+            k = wob["n"]
+            print(f"  last 2 s of holders: mean |joint speed| {(wob['jv'][held] / k).mean().item():.2f} rad/s, trunk angular "
+                  f"speed {(wob['w'][held] / k).mean().item():.2f} rad/s, mean |action change| per step "
+                  f"{(wob['da'][held] / k).mean().item():.3f} rad")
         tot["n"] += N
         tot["held_end"] += int(held.sum())
         tot["standing_end"] += int((held & (stand_err < 0.25)).sum())
@@ -120,6 +178,11 @@ def main():
         tot["pushed"] += int((pushed > 0.02).sum())
 
     n = tot["n"]
+    if bite.get("pin"):
+        p_ = bite["pin"]
+        print(f"  while both pads touch it ({p_} steps): head on floor {bite['pin_head']/p_:.0%}, jaw on floor "
+              f"{bite['pin_jaw']/p_:.0%}, block on floor {bite['pin_objfloor']/p_:.0%}, nothing but feet + block in the air "
+              f"{bite['pin_free']/p_:.0%}; highest lift while pinched {bite['lift_max']*1000:.0f} mm")
     print(f"\ncheckpoint {args.checkpoint} (iteration {policy.iteration}), {n} episodes, object range stage {args.stage} "
           f"x {st['x_range']} y {st['y_range']}")
     print(f"  object held at the end              {tot['held_end']}/{n}")

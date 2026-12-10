@@ -74,6 +74,9 @@ HEAD_RESET_RANGES = {                    # rad, offset from HOME: the head was t
 # ── Rewards ────────────────────────────────────────────────────────────────────
 HELD_STANDING_WEIGHT = 15.0              # per second held; x0.3 in a crouch, x1 standing
 LIFT_WEIGHT = 6.0
+# Lift pays up to this height: the beak pads are ~0.22 m up when standing, so the pay keeps rising all the way up
+# (0.04 in og1-og3 saturated in the crouch).
+LIFT_FULL_M = 0.15
 PINCH_WEIGHT = 2.0
 REACH_WEIGHT = 10.0                      # total over one approach (potential-based)
 MOUTH_READY_WEIGHT = 1.0
@@ -169,7 +172,7 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     cfg.rewards["grasp_held_standing"] = RewardTermCfg(func=microduck_mdp.grasp_held_standing,
                                                        weight=HELD_STANDING_WEIGHT, params={"std": 0.3, "base": 0.3})
     cfg.rewards["grasp_lift"] = RewardTermCfg(func=microduck_mdp.grasp_lift, weight=LIFT_WEIGHT,
-                                              params={"max_lift": 0.04})
+                                              params={"max_lift": LIFT_FULL_M})
     cfg.rewards["grasp_pinch"] = RewardTermCfg(func=microduck_mdp.grasp_pinch, weight=PINCH_WEIGHT)
     cfg.rewards["grasp_reach"] = RewardTermCfg(func=microduck_mdp.grasp_reach_progress, weight=REACH_WEIGHT,
                                                params={"max_step": 0.01})

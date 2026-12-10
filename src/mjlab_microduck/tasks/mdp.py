@@ -8119,6 +8119,7 @@ def grasp_state(
     jaw_sensor: str = "object_jaw_contact",
     upper_sensor: str = "object_upper_contact",
     floor_sensor: str = "object_floor_contact",
+    support_sensors: tuple = ("head_floor_contact", "jaw_floor_contact"),
 ) -> dict:
     """Per-step grasp facts, cached on the step counter (several terms read them): object touching the jaw pad, the
     upper pad, the floor; pinched = both pads; lift = height gained since spawn; held = pinched, off the floor,
@@ -8136,8 +8137,13 @@ def grasp_state(
     pos = obj.data.root_link_pos_w
     lift = pos[:, 2] - spawn[:, 2]
     pinched = jaw & upper
-    st = dict(jaw=jaw, upper=upper, floor=floor, pinched=pinched, lift=lift,
-              held=pinched & ~floor & (lift > 0.01),
+    # og3 (2026-12-09) held the block in a head-tripod: head on the floor carrying 3.2 N in 503/503 holding episodes,
+    # so it could never stand up. Held means carried by a robot standing on its FEET only.
+    propped = torch.zeros_like(floor)
+    for name in support_sensors:
+        propped |= s[name].data.found.reshape(env.num_envs, -1).sum(-1) > 0
+    st = dict(jaw=jaw, upper=upper, floor=floor, pinched=pinched, lift=lift, propped=propped,
+              held=pinched & ~floor & ~propped & (lift > 0.01),
               dist=torch.norm(_og_grasp_point(env) - pos, dim=-1),
               push=torch.norm(pos[:, :2] - spawn[:, :2], dim=-1))
     c["grasp_state_key"] = key
@@ -8192,16 +8198,23 @@ def grasp_pinch(env: ManagerBasedRlEnv, asset_name: str = "object", floor_budget
     st = grasp_state(env, asset_name)
     used = _og_buffer(env, "pinch_floor_steps", 0)
     used[env.episode_length_buf <= 1] = 0.0
-    on_floor = st["pinched"] & st["floor"]
-    paid = st["pinched"] & (~st["floor"] | (used * env.step_dt < floor_budget_s))
+    grounded = st["floor"] | st["propped"]       # block on the floor, or head / jaw resting on it
+    on_floor = st["pinched"] & grounded
+    paid = st["pinched"] & (~grounded | (used * env.step_dt < floor_budget_s))
     used += on_floor.float()
     return paid.float()
 
 
-def grasp_lift(env: ManagerBasedRlEnv, max_lift: float = 0.04, asset_name: str = "object") -> torch.Tensor:
-    """Lift of a pinched object that has left the floor: clamp(lift / max_lift, 0, 1)."""
+def grasp_lift(env: ManagerBasedRlEnv, max_lift: float = 0.04, asset_name: str = "object",
+               first_lift: float = 0.02, first_share: float = 0.5) -> torch.Tensor:
+    """Lift of a pinched object that has left the floor, robot on its feet only. ``first_share`` of the pay is earned
+    over the first ``first_lift`` metres, the rest linearly up to ``max_lift``: the first centimetres must be worth
+    exploring (og4, 2026-12-10: a single ramp to 0.15 m paid 0.04/s for a 1 mm lift and the bite never left the
+    floor), and the rest pulls the block all the way up."""
     st = grasp_state(env, asset_name)
-    return (st["pinched"] & ~st["floor"]).float() * torch.clamp(st["lift"] / max_lift, 0.0, 1.0)
+    up = st["lift"].clamp(min=0.0)
+    shape = first_share * torch.clamp(up / first_lift, max=1.0) + (1.0 - first_share) * torch.clamp(up / max_lift, max=1.0)
+    return (st["pinched"] & ~st["floor"] & ~st["propped"]).float() * shape
 
 
 def grasp_held_standing(
