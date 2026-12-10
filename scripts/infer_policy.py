@@ -91,7 +91,7 @@ class BamCommandDelay:
 
 
 def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min,
-                         per_joint_motors=BAM_PER_JOINT_MOTORS):
+                         per_joint_motors=BAM_PER_JOINT_MOTORS, spec=None):
     """Load the scene and hand every non-passive actuator to bam.mujoco.MujocoController.
 
     Mirrors bam.mjlab.BamActuator.edit_spec (what warp does at training time):
@@ -107,7 +107,8 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
     from bam.mujoco import MujocoController
     from mjlab_microduck import bam_servos
 
-    spec = mujoco.MjSpec.from_file(xml_path)
+    if spec is None:   # a ready MjSpec (scripts/object_grasp_rehearsal.py builds its scene in code)
+        spec = mujoco.MjSpec.from_file(xml_path)
     targets = []
     for act in spec.actuators:
         tgt = act.target
