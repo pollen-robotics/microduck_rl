@@ -79,6 +79,8 @@ def main():
     p.add_argument("--plastic-gears", action="store_true")
     p.add_argument("--vin", type=float, default=7.4)
     p.add_argument("--video", default=None)
+    p.add_argument("--command", default=None, help="x,y,z fed to the policy instead of the block's position "
+                   "(what a wrong or absurd position does)")
     args = p.parse_args()
     rng = np.random.default_rng(args.seed)
 
@@ -120,6 +122,8 @@ def main():
         policy.last_action[:] = 0.0
         policy.set_mouth(layout.MOUTH_CLOSED)          # the daemon's idle mouth command
         policy.set_vel_cmd(ox + rng.uniform(-1, 1) * args.obs_noise, oy + rng.uniform(-1, 1) * args.obs_noise, 0.0)
+        if args.command:
+            policy.set_vel_cmd(*[float(v) for v in args.command.split(",")])
         policy._update_command()
         bam_ctrl.reset(data.qpos)
         policy.bam_delay = ip.BamCommandDelay(ip.BAM_DELAY_MIN_LAG, ip.BAM_DELAY_MAX_LAG, seed=args.seed + trial)
