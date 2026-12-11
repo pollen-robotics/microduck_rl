@@ -58,6 +58,11 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--miss", action="store_true", help="every episode is told a position up to 5 cm off")
     p.add_argument("--shape", default=None, help="only this object: object | object_cyl | object_roll | object_ball | object_bar")
+    p.add_argument("--x-range", default=None, help="a,b [m]: where the object lies, instead of the stage's range")
+    p.add_argument("--y-range", default=None, help="a,b [m]")
+    p.add_argument("--obs-noise", type=float, default=None, help="error on the position the policy is told [m]")
+    p.add_argument("--dump", default=None, help=".npz: per episode, where the object lay, what the policy was told, "
+                   "the shape, and how it ended (reach map)")
     p.add_argument("--standup-test", action="store_true",
                    help="once the object is held, script legs + neck back to HOME (mouth action frozen)")
     p.add_argument("--standup-s", type=float, default=1.5)
@@ -72,6 +77,11 @@ def main():
     st = og.OBJECT_RANGE_STAGES[args.stage]
     cfg.events["reset_object"].params.update(x_range=st["x_range"], y_range=st["y_range"])
     cfg.events["reset_object"].params.update(miss_prob=1.0 if args.miss else 0.0)
+    for key, val in (("x_range", args.x_range), ("y_range", args.y_range)):
+        if val:
+            cfg.events["reset_object"].params[key] = tuple(float(v) for v in val.split(","))
+    if args.obs_noise is not None:
+        cfg.events["reset_object"].params["obs_noise"] = args.obs_noise
     if args.shape:   # one shape only (entity name, see robot/grasp.py GRASP_OBJECTS)
         objs = cfg.events["reset_object"].params["objects"]
         assert args.shape in objs, list(objs)
@@ -98,6 +108,15 @@ def main():
         obs, _ = env.reset()
         if args.video:
             aim()
+        # where the object lies (robot heading frame) and what the policy is told, for --dump
+        quat = robot.data.root_link_quat_w
+        yaw0 = torch.atan2(2 * (quat[:, 0] * quat[:, 3] + quat[:, 1] * quat[:, 2]),
+                           1 - 2 * (quat[:, 2] ** 2 + quat[:, 3] ** 2))
+        d0 = (microduck_mdp._og_buffer(env, "object_spawn", 3) - robot.data.root_link_pos_w)[:, :2]
+        true0 = torch.stack([torch.cos(yaw0) * d0[:, 0] + torch.sin(yaw0) * d0[:, 1],
+                             -torch.sin(yaw0) * d0[:, 0] + torch.cos(yaw0) * d0[:, 1]], dim=-1).clone()
+        told0 = env.command_manager.get_command("twist")[:, :2].clone()
+        shape0 = microduck_mdp._og_active(env).clone()
         alive = torch.ones(N, dtype=torch.bool, device=env.device)
         pinched = torch.zeros_like(alive)
         lifted = torch.zeros_like(alive)
@@ -181,6 +200,14 @@ def main():
         tot["held_end"] += int(held.sum())
         tot["standing_end"] += int((held & (stand_err < 0.25)).sum())
         tot["fell"] += int((~alive).sum())
+        if args.dump:
+            import numpy as np
+
+            np.savez(args.dump, true=true0.cpu().numpy(), told=told0.cpu().numpy(), shape=shape0.cpu().numpy(),
+                     shapes=np.array(microduck_mdp._og_objects(env)), held=held.cpu().numpy(),
+                     standing=(held & (stand_err < 0.25)).cpu().numpy(), fell=(~alive).cpu().numpy(),
+                     pushed=pushed.cpu().numpy())
+            print(f"  dump -> {args.dump}")
         tot["missed"] = tot.get("missed", 0) + int((~held & alive).sum())
         tot["missed_standing"] = tot.get("missed_standing", 0) + int((~held & alive & (stand_err < 0.25)).sum())
         tot["pinched"] += int(pinched.sum())
