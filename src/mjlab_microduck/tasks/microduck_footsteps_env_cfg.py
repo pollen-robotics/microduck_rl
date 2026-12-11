@@ -16,9 +16,18 @@ swing progress. The gait terms (air_time, clearance, swing height, slip, pose) g
 always on (|dy| ≈ 95 mm): this policy always steps; standing is the walk policy's job at runtime.
 
 Target range: starts at velstand's comfortable envelope, widened by step curriculum to the planner's step size plus a
-margin (user 2026-10-28: 10 cm planner steps looked too long → FootstepNet dx ±5 cm, policy dx ±6 cm). Kinematic
-reach is far wider (scripts/footsteps_reach.py: dx ±116 mm, dy -11..+23 mm level-trunk, dθ -52..+44°). The envelope
+margin (user 2026-10-28: 10 cm planner steps looked too long → FootstepNet dx ±5 cm, policy dx ±6 cm). The envelope
 the trained policy actually tracks becomes FootstepNet's limits (footsteps.py MAX_*).
+
+Kinematic reach (scripts/footsteps_reach.py: level trunk, sole flat within 5°, soles within -15/+5 mm of the HOME
+depth, relative to the 95 mm neutral), re-measured 2026-12-11 on the final-CAD model:
+    dx -85…+88 mm, dy -30…+3 mm, dθ -54…+42°
+The October numbers (dx ±116 mm, dy -11…+23 mm, dθ -52…+44°) are not comparable: that script's "HOME" was the
+all-zero pose (soles 12 mm higher, hence the longer dx) and the old *_foot site was rolled 5° relative to the sole,
+so its "flat" foot was a sole tilted 5° outward (hence the wider dy). Same method on the old model: dx -92…+84 mm,
+dy -12…+22 mm, dθ -52…+43°. The +3 mm outward bound is a level-trunk, flat-sole bound, not a walking one: the
+production velstand lands its feet 73…118 mm apart (p1…p99) on this model by rolling the trunk, so the dy range
+below (80…125 mm) is kept; watch placement_pos_err at the wide end once trained.
 """
 
 import copy
@@ -29,9 +38,13 @@ from mjlab_microduck.tasks import mdp as microduck_mdp
 from mjlab_microduck.tasks.microduck_velocity_env_cfg import MicroduckRlCfg, make_microduck_velocity_env_cfg
 from mjlab_microduck.tasks.microduck_velstand_env_cfg import _collapse_curricula_to_final
 
-# Warm start from the velocity walker (same recipe, same walk-backlash model, normalizer-compatible twist slot):
+# Warm start from a walker of the same recipe (same obs groups and networks; normalizer-compatible twist slot):
 #   MICRODUCK_WARM_START=1 uv run train Mjlab-Footsteps-Flat-Backlash-MicroDuck \
-#       --init-checkpoint hf://pollen-robotics/microduck-training/bundles/velocity2/441tzs6d_3750 ...
+#       --init-checkpoint hf://pollen-robotics/microduck-training/bundles/velstand/8l6w5drh_3998 ...
+# velstand/8l6w5drh_3998 (pollen-robotics/velstand_prod) is the only walking checkpoint trained on the final-CAD
+# model, the 65 -> 15 layout and the metal-gear servos. October's source, velocity2/441tzs6d_3750, is a legacy
+# 61 -> 14 walker of the old model: it still loads (legacy_ckpt.py extends it) but has never seen this mass or the
+# mouth command. Both pass a 5-iteration warm-start smoke test (2026-12-11).
 # The source's curricula are pinned at their final stage (it was trained under them); the footstep target ramp
 # lives in the command term and starts from scratch (MICRODUCK_WARM_START restarts the step counter).
 WARM_START = True

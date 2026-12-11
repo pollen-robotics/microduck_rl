@@ -1,7 +1,7 @@
 > **Note (2026-12-11):** this document describes the October 2026 state of the footsteps work, on the OLD robot
 > model and the OLD 61 → 14 observation layout (branch `footsteps`). The task was since ported to the final CAD
-> model and the 65 → 15 "mouth-v1" layout: the measured constants and commands for the current model are in
-> `src/mjlab_microduck/footsteps.py` and `docs/footsteps_port.md`.
+> model and the 65 → 15 "mouth-v1" layout: the constants re-measured on the current model are in
+> `src/mjlab_microduck/footsteps.py` and `src/mjlab_microduck/tasks/microduck_footsteps_env_cfg.py`.
 
 # Footsteps: FootstepNet planning + a footstep-tracking policy for Microduck
 

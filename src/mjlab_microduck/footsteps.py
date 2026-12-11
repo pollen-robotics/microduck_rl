@@ -18,10 +18,15 @@ model = the October one, branch `footsteps`):
                                                   given in the old site frame are NOT valid in the new one (the
                                                   odometry anchors, below).
   standing spacing (HOME FK, sole centres)        84.9 mm (old 82.4 mm; old site origins 83.6 mm)
-  walking spacing = FEET_SPACING                  95 mm: the October value (velstand v8 on the old model).
-                                                  TODO(measure): scripts/footsteps_sample.py + footsteps_analyze.py
-                                                  with a walking policy of the current model, see the note below.
+  walking spacing = FEET_SPACING                  95 mm kept (the planner footstepnet.onnx was trained with it).
+                                                  Measured 93.7 mm on the current model: median |dy| of the
+                                                  production velstand (pollen-robotics/velstand_prod, 8l6w5drh@3998)
+                                                  walking straight, backlash model, 1024 envs x 12 s, 38 407
+                                                  touchdowns (scripts/footsteps_sample.py + footsteps_analyze.py);
+                                                  October: 95 mm with velstand v8 on the old model. Cadence 0.24 s
+                                                  per step (October 0.26 s), toe-out habit 10° (October 11°).
   kinematic reach (scripts/footsteps_reach.py)    see microduck_footsteps_env_cfg.py
+  mass                                            820.7 g (old 737.2 g, +11.3 %)
 
 Neutral is PARALLEL feet (velstand's ~11° toe-out habit is not part of the contract).
 
