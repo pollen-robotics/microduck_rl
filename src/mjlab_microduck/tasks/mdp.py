@@ -2690,6 +2690,7 @@ def height_l1_penalty(
 def trunk_vertical_accel_penalty(
     env: ManagerBasedRlEnv,
     asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+    cap: float | None = None,
 ) -> torch.Tensor:
     """Penalty proportional to ``|a_z|`` of the trunk (finite-diff of v_z).
 
@@ -2712,7 +2713,10 @@ def trunk_vertical_accel_penalty(
         reset_mask = env.episode_length_buf <= 1
         a_z = torch.where(reset_mask, torch.zeros_like(a_z), a_z)
     env._prev_trunk_vz = vz.detach().clone()
-    return -torch.abs(a_z)
+    # cap (m/s²): charge |a_z| only up to it, so a steady bounce still costs but the brief spike of catching a push
+    # costs no more than the cap (footsteps run 2: uncapped, it fell a third more often under pushes).
+    mag = torch.abs(a_z) if cap is None else torch.abs(a_z).clamp(max=cap)
+    return -mag
 
 
 def trunk_downward_velocity_penalty(
@@ -8109,7 +8113,7 @@ class FootstepCommand(CommandTerm):
         self.event[init] = False
         swung = self.swing_air >= self.cfg.min_air
         self.valid = self.event & swung & (self._t_since_switch >= self.cfg.min_step_time)
-        self.step_credit = (self._t_since_switch / self.cfg.nominal_step_time).clamp(max=1.0)
+        self.step_credit = (self._t_since_switch / self.cfg.nominal_step_time).clamp(max=1.0) ** self.cfg.credit_power
         self._n_switches += self.event.float()
         ids = self.event.nonzero().squeeze(-1)
         if len(ids):
@@ -8167,6 +8171,10 @@ class FootstepCommandCfg(CommandTermCfg):
     min_air: float = 0.06
     min_step_time: float = 0.125
     nominal_step_time: float = 0.25
+    # step_credit = min(duration / nominal, 1) ** credit_power. 1.0: the pay per SECOND is flat below the nominal step
+    # (faster earns nothing more, slower nothing less: footsteps run 2 kept 3.6 steps/s for a 0.38 s nominal). 2.0: the
+    # pay per second grows with the step duration up to the nominal one, so the nominal cadence is the argmax.
+    credit_power: float = 1.0
     resampling_time_range: tuple[float, float] = (1e9, 1e9)
 
     def build(self, env: ManagerBasedRlEnv) -> "FootstepCommand":

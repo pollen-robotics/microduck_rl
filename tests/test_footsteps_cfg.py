@@ -135,3 +135,16 @@ def test_run2_calm_terms():
     assert cfg.rewards["gentle_rise"].weight > 0
     assert cfg.rewards["joint_torque_rate_l2"].weight < 0
     assert cfg.rewards["footstep_placement"].weight == F.FOOTSTEP_PLACEMENT_WEIGHT
+
+
+def test_run3_cadence_and_cap():
+    """Run 3: the step credit makes the nominal cadence the argmax; the anti-bounce cost is capped."""
+    from mjlab_microduck.tasks import microduck_footsteps_env_cfg as F
+
+    cfg = F.make_microduck_footsteps_env_cfg()
+    c = cfg.commands[F.COMMAND_NAME]
+    assert c.credit_power == 2.0
+    # pay per second = rate x credit = (1/t) x (t/nominal)^p: rises with t up to nominal only when p > 1
+    rate = lambda t: (1 / t) * min(t / c.nominal_step_time, 1.0) ** c.credit_power  # noqa: E731
+    assert rate(0.25) < rate(0.30) < rate(c.nominal_step_time)
+    assert cfg.rewards["gentle_rise"].params["cap"] == F.GENTLE_RISE_CAP > 0

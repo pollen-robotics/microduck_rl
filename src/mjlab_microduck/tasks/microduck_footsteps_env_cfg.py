@@ -28,6 +28,12 @@ task builds on lacks velstand's anti-bounce cost. Fix: nominal step time 0.38 s 
 weight raised so the per-second pay stays the same, velstand's trunk |a_z| (gentle_rise) and torque-rate costs
 added; warm start from fs1_final_cad (the skill exists).
 
+Run 3 (fs3_cadence, 2026-12-13): run 2 removed the bounce (trunk |a_z| 2.2 → 0.36 m/s², velstand 0.32), softened
+touchdowns (18 → 13 N) and placed better (5.7 → 4.6 mm), but kept 3.6 steps/s and twice velstand's action rate, and
+fell a third more under pushes (0.37 → 0.50/min). A flat per-second pay below the nominal step does not slow the
+cadence, it only stops rewarding speed: credit_power 2 makes the nominal cadence the argmax. The anti-bounce cost is
+capped at 3 m/s² so the spike of catching a push is not charged beyond a steady bounce. Warm start from run 2.
+
 Kinematic reach (scripts/footsteps_reach.py: level trunk, sole flat within 5°, soles within -15/+5 mm of the HOME
 depth, relative to the 95 mm neutral), re-measured 2026-12-11 on the final-CAD model:
     dx -85…+88 mm, dy -30…+3 mm, dθ -54…+42°
@@ -58,6 +64,7 @@ from mjlab_microduck.tasks.microduck_velstand_env_cfg import _collapse_curricula
 # lives in the command term and starts from scratch (MICRODUCK_WARM_START restarts the step counter).
 WARM_START = True
 # Run 2 warm-starts from fs1_final_cad instead (wveoh9zb@5999, coach2 logs/rsl_rl/footsteps/2026-12-11_10-50-29_fs1_final_cad).
+# Run 3 from fs2_calm (ufaoezav@2999, coach2 logs/rsl_rl/footsteps/2026-12-13_13-38-53_fs2_calm).
 
 # Reward weights. footstep_placement returns value/dt: its weight is the reward PER STEP TAKEN. At ~4 steps/s,
 # 1.0 → ≤ 4/s, the mass of the velocity tracking pair it replaces (2.0 + 2.0 per second).
@@ -73,11 +80,13 @@ FOOTSTEP_RAMP_ITERS = (300, 2000)  # run 1: (500, 3000) from velstand
 # Cadence: the placement pay scales with min(step duration / NOMINAL, 1), so stepping faster than NOMINAL earns nothing
 # more per second and slower earns less: NOMINAL sets the cadence. Run 1: 0.25 s → 4.1 steps/s. Velstand: 2.6/s.
 FOOTSTEP_NOMINAL_STEP_TIME = 0.38
+FOOTSTEP_CREDIT_POWER = 2.0  # run 2: 1.0 (flat pay per second below nominal → kept 3.6 steps/s)
 # Velstand's anti-bounce and anti-jerk costs (the velocity recipe has neither). gentle_rise is SELF-NEGATING
 # (trunk_vertical_accel_penalty returns -|a_z|) → POSITIVE weight. The reward manager multiplies by dt, so the cost is
 # weight·|a_z| per SECOND: 0.4 → 0.9/s at run 1's 2.2 m/s² (placement ≈2.7/s), 0.12/s at velstand's 0.3 m/s².
 # (Velstand's own 0.005 targets stand-up impacts of tens of m/s²; at walking levels it is ~1 % of the task pay.)
 GENTLE_RISE_WEIGHT = 0.4
+GENTLE_RISE_CAP = 3.0  # m/s²; run 2 uncapped. Run 2's p95 is 1.3, run 1's mean 2.2: the bounce stays fully charged
 TORQUE_RATE_WEIGHT = -2e-3
 FOOTSTEP_REPEAT_PROB = 0.4
 FOOTSTEP_NEUTRAL_PROB = 0.1
@@ -98,6 +107,7 @@ def make_microduck_footsteps_env_cfg(play: bool = False, rough: bool = False):
         repeat_prob=FOOTSTEP_REPEAT_PROB,
         neutral_prob=FOOTSTEP_NEUTRAL_PROB,
         nominal_step_time=FOOTSTEP_NOMINAL_STEP_TIME,
+        credit_power=FOOTSTEP_CREDIT_POWER,
     )
     if play:
         footstep.ramp_steps = (0, 1)  # full range in play
@@ -126,7 +136,8 @@ def make_microduck_footsteps_env_cfg(play: bool = False, rough: bool = False):
         weight=SWING_PROGRESS_WEIGHT,
         params={"command_name": COMMAND_NAME},
     )
-    cfg.rewards["gentle_rise"] = RewardTermCfg(func=microduck_mdp.trunk_vertical_accel_penalty, weight=GENTLE_RISE_WEIGHT)
+    cfg.rewards["gentle_rise"] = RewardTermCfg(func=microduck_mdp.trunk_vertical_accel_penalty, weight=GENTLE_RISE_WEIGHT,
+                                               params={"cap": GENTLE_RISE_CAP})
     cfg.rewards["joint_torque_rate_l2"] = RewardTermCfg(func=microduck_mdp.joint_torque_rate_l2, weight=TORQUE_RATE_WEIGHT)
     return cfg
 
