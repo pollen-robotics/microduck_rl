@@ -123,3 +123,15 @@ def test_paid_steps_need_a_real_swing(cfg):
     c = cfg.commands[COMMAND_NAME]
     assert c.contact_sensor_name in [s.name for s in cfg.scene.sensors]
     assert 0 < c.min_air < c.nominal_step_time and 0 < c.min_step_time < c.nominal_step_time
+
+
+def test_run2_calm_terms():
+    """Run 2: cadence set by the placement pay's nominal step, velstand's anti-bounce/anti-jerk costs with the right signs."""
+    from mjlab_microduck.tasks import microduck_footsteps_env_cfg as F
+
+    cfg = F.make_microduck_footsteps_env_cfg()
+    assert cfg.commands[F.COMMAND_NAME].nominal_step_time == F.FOOTSTEP_NOMINAL_STEP_TIME == 0.38
+    # trunk_vertical_accel_penalty returns -|a_z| (self-negating) → positive weight; torque rate returns >= 0 → negative
+    assert cfg.rewards["gentle_rise"].weight > 0
+    assert cfg.rewards["joint_torque_rate_l2"].weight < 0
+    assert cfg.rewards["footstep_placement"].weight == F.FOOTSTEP_PLACEMENT_WEIGHT

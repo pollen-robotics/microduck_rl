@@ -19,6 +19,15 @@ Target range: starts at velstand's comfortable envelope, widened by step curricu
 margin (user 2026-10-28: 10 cm planner steps looked too long → FootstepNet dx ±5 cm, policy dx ±6 cm). The envelope
 the trained policy actually tracks becomes FootstepNet's limits (footsteps.py MAX_*).
 
+Run 2 (fs2_calm, 2026-12-13): fs1_final_cad picked objects up on the robot inside the fetch loop, but walked
+"pretty violent", falling far more than velstand. Measured in the training sim at matched speeds
+(scripts/gait_violence.py, no pushes): fs1 4.10 touchdowns/s vs velstand 2.58, action rate 0.19 vs 0.08 (x2.3),
+trunk |a_z| mean 2.2 vs 0.32 m/s² (x7; p95 8.3 vs 0.8), trunk angular speed 0.99 vs 0.48 rad/s, touchdown force equal.
+Cause: the placement pay's nominal step time (0.25 s) made 4 steps/s the argmax cadence, and the velocity recipe this
+task builds on lacks velstand's anti-bounce cost. Fix: nominal step time 0.38 s (velstand's cadence), placement
+weight raised so the per-second pay stays the same, velstand's trunk |a_z| (gentle_rise) and torque-rate costs
+added; warm start from fs1_final_cad (the skill exists).
+
 Kinematic reach (scripts/footsteps_reach.py: level trunk, sole flat within 5°, soles within -15/+5 mm of the HOME
 depth, relative to the 95 mm neutral), re-measured 2026-12-11 on the final-CAD model:
     dx -85…+88 mm, dy -30…+3 mm, dθ -54…+42°
@@ -48,10 +57,11 @@ from mjlab_microduck.tasks.microduck_velstand_env_cfg import _collapse_curricula
 # The source's curricula are pinned at their final stage (it was trained under them); the footstep target ramp
 # lives in the command term and starts from scratch (MICRODUCK_WARM_START restarts the step counter).
 WARM_START = True
+# Run 2 warm-starts from fs1_final_cad instead (wveoh9zb@5999, coach2 logs/rsl_rl/footsteps/2026-12-11_10-50-29_fs1_final_cad).
 
 # Reward weights. footstep_placement returns value/dt: its weight is the reward PER STEP TAKEN. At ~4 steps/s,
 # 1.0 → ≤ 4/s, the mass of the velocity tracking pair it replaces (2.0 + 2.0 per second).
-FOOTSTEP_PLACEMENT_WEIGHT = 1.0
+FOOTSTEP_PLACEMENT_WEIGHT = 1.5  # run 1: 1.0 at a 0.25 s nominal step; x1.5 keeps the pay per second at 0.38 s
 FOOTSTEP_PLACEMENT_POS_SCALE = 25.0  # 1 cm → 0.78, 4 cm → 0.37
 FOOTSTEP_PLACEMENT_YAW_SCALE = 5.0  # 6° → 0.59
 SWING_PROGRESS_WEIGHT = 2.0  # potential shaping, ≈ 2 x approach speed [m/s]: ~0.6/s while stepping
@@ -59,7 +69,16 @@ SWING_PROGRESS_WEIGHT = 2.0  # potential shaping, ≈ 2 x approach speed [m/s]: 
 # Target ranges (FootstepNet neutral convention, right support: + dy outward, + dθ toe-out), rows dx / dy / dθ.
 FOOTSTEP_RANGE_START = ((-0.05, 0.035), (-0.012, 0.015), (-0.17, 0.17))  # velstand's own envelope
 FOOTSTEP_RANGE_END = ((-0.06, 0.06), (-0.015, 0.030), (-0.52, 0.52))  # planner dx ±5 cm + margin
-FOOTSTEP_RAMP_ITERS = (500, 3000)
+FOOTSTEP_RAMP_ITERS = (300, 2000)  # run 1: (500, 3000) from velstand
+# Cadence: the placement pay scales with min(step duration / NOMINAL, 1), so stepping faster than NOMINAL earns nothing
+# more per second and slower earns less: NOMINAL sets the cadence. Run 1: 0.25 s → 4.1 steps/s. Velstand: 2.6/s.
+FOOTSTEP_NOMINAL_STEP_TIME = 0.38
+# Velstand's anti-bounce and anti-jerk costs (the velocity recipe has neither). gentle_rise is SELF-NEGATING
+# (trunk_vertical_accel_penalty returns -|a_z|) → POSITIVE weight. The reward manager multiplies by dt, so the cost is
+# weight·|a_z| per SECOND: 0.4 → 0.9/s at run 1's 2.2 m/s² (placement ≈2.7/s), 0.12/s at velstand's 0.3 m/s².
+# (Velstand's own 0.005 targets stand-up impacts of tens of m/s²; at walking levels it is ~1 % of the task pay.)
+GENTLE_RISE_WEIGHT = 0.4
+TORQUE_RATE_WEIGHT = -2e-3
 FOOTSTEP_REPEAT_PROB = 0.4
 FOOTSTEP_NEUTRAL_PROB = 0.1
 
@@ -78,6 +97,7 @@ def make_microduck_footsteps_env_cfg(play: bool = False, rough: bool = False):
         ramp_steps=tuple(i * 24 for i in FOOTSTEP_RAMP_ITERS),
         repeat_prob=FOOTSTEP_REPEAT_PROB,
         neutral_prob=FOOTSTEP_NEUTRAL_PROB,
+        nominal_step_time=FOOTSTEP_NOMINAL_STEP_TIME,
     )
     if play:
         footstep.ramp_steps = (0, 1)  # full range in play
@@ -106,10 +126,12 @@ def make_microduck_footsteps_env_cfg(play: bool = False, rough: bool = False):
         weight=SWING_PROGRESS_WEIGHT,
         params={"command_name": COMMAND_NAME},
     )
+    cfg.rewards["gentle_rise"] = RewardTermCfg(func=microduck_mdp.trunk_vertical_accel_penalty, weight=GENTLE_RISE_WEIGHT)
+    cfg.rewards["joint_torque_rate_l2"] = RewardTermCfg(func=microduck_mdp.joint_torque_rate_l2, weight=TORQUE_RATE_WEIGHT)
     return cfg
 
 
 MicroduckFootstepsRlCfg = copy.deepcopy(MicroduckRlCfg)
 MicroduckFootstepsRlCfg.experiment_name = "footsteps"
 MicroduckFootstepsRlCfg.run_name = "footsteps"
-MicroduckFootstepsRlCfg.max_iterations = 6000
+MicroduckFootstepsRlCfg.max_iterations = 3000  # run 1: 6000 from velstand; run 2 warm-starts from run 1
