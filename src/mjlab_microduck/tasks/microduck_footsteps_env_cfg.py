@@ -43,6 +43,12 @@ action_rate -1 → -2.5 and body_ang_vel -0.05 → -0.15 over iterations 3000-45
 rate under the SAME action_rate weight because its task pay is ~2x larger (placement + swing progress + air_time):
 the smoothness tax was relatively half as strong. Velstand also has torque-rate (kept here).
 
+Run 5 (fs5_calm, 2026-12-14): run 4 on the robot was "muuch better" than run 1 (fetch: 34/72 held, 80 % on
+compact objects) but "still not amazing". Its remaining sim gaps: trunk bounce (|a_z| 1.9 vs velstand 0.3 m/s²) and
+more falls under pushes than run 1 (0.57 vs 0.36/min). Run 5 continues run 4 (warm start, 3oavgw9a@5999) at run 4's
+final smoothness, with the anti-bounce cost of run 2 at half weight (0.2, capped at 3 m/s²) and nothing else changed:
+no new step pay (run 3's credit_power change is the prime suspect of its robot failure).
+
 Kinematic reach (scripts/footsteps_reach.py: level trunk, sole flat within 5°, soles within -15/+5 mm of the HOME
 depth, relative to the 95 mm neutral), re-measured 2026-12-11 on the final-CAD model:
     dx -85…+88 mm, dy -30…+3 mm, dθ -54…+42°
@@ -79,6 +85,7 @@ WARM_START = True
 # Run 2 warm-starts from fs1_final_cad instead (wveoh9zb@5999, coach2 logs/rsl_rl/footsteps/2026-12-11_10-50-29_fs1_final_cad).
 # Run 3 from fs2_calm (ufaoezav@2999, coach2 logs/rsl_rl/footsteps/2026-12-13_13-38-53_fs2_calm).
 # Run 4 from velstand_prod again (8l6w5drh_3998), like run 1.
+# Run 5 from fs4_smooth (3oavgw9a@5999, coach2 logs/rsl_rl/footsteps/2026-12-14_11-49-58_fs4_smooth).
 
 # Reward weights. footstep_placement returns value/dt: its weight is the reward PER STEP TAKEN. At ~4 steps/s,
 # 1.0 → ≤ 4/s, the mass of the velocity tracking pair it replaces (2.0 + 2.0 per second).
@@ -90,7 +97,7 @@ SWING_PROGRESS_WEIGHT = 2.0  # potential shaping, ≈ 2 x approach speed [m/s]: 
 # Target ranges (FootstepNet neutral convention, right support: + dy outward, + dθ toe-out), rows dx / dy / dθ.
 FOOTSTEP_RANGE_START = ((-0.05, 0.035), (-0.012, 0.015), (-0.17, 0.17))  # velstand's own envelope
 FOOTSTEP_RANGE_END = ((-0.06, 0.06), (-0.015, 0.030), (-0.52, 0.52))  # planner dx ±5 cm + margin
-FOOTSTEP_RAMP_ITERS = (500, 3000)  # run 4 = run 1's, from velstand; runs 2-3: (300, 2000) from a footstep walker
+FOOTSTEP_RAMP_ITERS = (0, 300)  # run 5 from run 4 (the full range is learned); runs 1 and 4: (500, 3000) from velstand
 # Cadence: the placement pay scales with min(step duration / NOMINAL, 1), so stepping faster than NOMINAL earns nothing
 # more per second and slower earns less: NOMINAL sets the cadence. Run 1: 0.25 s → 4.1 steps/s. Velstand: 2.6/s.
 FOOTSTEP_NOMINAL_STEP_TIME = 0.38
@@ -99,11 +106,12 @@ FOOTSTEP_CREDIT_POWER = 1.0  # run 3: 2.0 (worse on the robot); 1.0 = no pay for
 # (trunk_vertical_accel_penalty returns -|a_z|) → POSITIVE weight. The reward manager multiplies by dt, so the cost is
 # weight·|a_z| per SECOND: 0.4 → 0.9/s at run 1's 2.2 m/s² (placement ≈2.7/s), 0.12/s at velstand's 0.3 m/s².
 # (Velstand's own 0.005 targets stand-up impacts of tens of m/s²; at walking levels it is ~1 % of the task pay.)
-GENTLE_RISE_WEIGHT = 0.0  # runs 2-3: 0.4; run 4 drops it (term not added at 0)
+GENTLE_RISE_WEIGHT = 0.2  # runs 2-3: 0.4; run 4: 0 (term not added); run 5: half of run 2's
 GENTLE_RISE_CAP = 3.0  # m/s²; run 2 uncapped. Run 2's p95 is 1.3, run 1's mean 2.2: the bounce stays fully charged
 TORQUE_RATE_WEIGHT = -2e-3
 # Smoothness after skill discovery (run 4): stages of (iteration, action_rate weight, body_ang_vel weight).
-SMOOTHNESS_STAGES = ((0, -1.0, -0.05), (3000, -1.5, -0.08), (3750, -2.0, -0.12), (4500, -2.5, -0.15))
+# Run 4: ((0, -1.0, -0.05), (3000, -1.5, -0.08), (3750, -2.0, -0.12), (4500, -2.5, -0.15)). Run 5 starts at run 4's end.
+SMOOTHNESS_STAGES = ((0, -2.5, -0.15),)
 FOOTSTEP_REPEAT_PROB = 0.4
 FOOTSTEP_NEUTRAL_PROB = 0.1
 
@@ -174,4 +182,4 @@ def make_microduck_footsteps_env_cfg(play: bool = False, rough: bool = False):
 MicroduckFootstepsRlCfg = copy.deepcopy(MicroduckRlCfg)
 MicroduckFootstepsRlCfg.experiment_name = "footsteps"
 MicroduckFootstepsRlCfg.run_name = "footsteps"
-MicroduckFootstepsRlCfg.max_iterations = 6000  # runs 1 and 4: 6000 from velstand; runs 2-3: 3000 from a footstep walker
+MicroduckFootstepsRlCfg.max_iterations = 2000  # run 5 from run 4; runs 1 and 4: 6000 from velstand; runs 2-3: 3000
