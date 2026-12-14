@@ -7,6 +7,10 @@ at the end of the episode, standing while holding, falls, how far the bite got (
   uv run python scripts/object_grasp_eval.py logs/rsl_rl/object_grasp/<run>/model_1000.pt --num-envs 256
   MUJOCO_GL=egl uv run python scripts/object_grasp_eval.py <ckpt> --video out.mp4 --episodes 4   # env 0, side view
   ... --stage 2     # object placement range of curriculum stage N (default: the widest, the play range)
+  ... --angle-uniform --angle-override 0   # v3: long objects at any angle, policy told 0 (= what og7 knew)
+
+Prints held / fell per shape and, for long shapes, per bin of the TRUE axis angle (|a| from the robot's lateral
+axis: 0 = across the beak).
 """
 
 import argparse
@@ -57,7 +61,10 @@ def main():
     p.add_argument("--episodes", type=int, default=3, help="episodes in the video")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--miss", action="store_true", help="every episode is told a position up to 5 cm off")
-    p.add_argument("--shape", default=None, help="only this object: object | object_cyl | object_roll | object_ball | object_bar")
+    p.add_argument("--shape", default=None, help="only this object (comma list ok): an entity of robot/grasp.py GRASP_OBJECTS")
+    p.add_argument("--angle-override", type=float, default=None, help="tell every episode this angle [rad] (og7: 0)")
+    p.add_argument("--angle-uniform", action="store_true", help="long objects at a uniform angle over the half turn")
+    p.add_argument("--angle-noise", type=float, default=None, help="std of the error on the told angle [deg]")
     p.add_argument("--x-range", default=None, help="a,b [m]: where the object lies, instead of the stage's range")
     p.add_argument("--y-range", default=None, help="a,b [m]")
     p.add_argument("--obs-noise", type=float, default=None, help="error on the position the policy is told [m]")
@@ -82,11 +89,19 @@ def main():
             cfg.events["reset_object"].params[key] = tuple(float(v) for v in val.split(","))
     if args.obs_noise is not None:
         cfg.events["reset_object"].params["obs_noise"] = args.obs_noise
-    if args.shape:   # one shape only (entity name, see robot/grasp.py GRASP_OBJECTS)
+    if args.shape:   # these shapes only (entity names, see robot/grasp.py GRASP_OBJECTS), equal shares
         objs = cfg.events["reset_object"].params["objects"]
-        assert args.shape in objs, list(objs)
+        keep = args.shape.split(",")
+        assert set(keep) <= set(objs), list(objs)
         for name, o in objs.items():
-            o["prob"] = 1.0 if name == args.shape else 0.0
+            o["prob"] = 1.0 if name in keep else 0.0
+    rp = cfg.events["reset_object"].params
+    if args.angle_override is not None:
+        rp["angle_override"] = args.angle_override
+    if args.angle_uniform:
+        rp["angle_near_prob"] = 0.0
+    if args.angle_noise is not None:
+        rp["angle_noise_std"] = math.radians(args.angle_noise)
     if args.video:
         cfg.viewer.height, cfg.viewer.width = 720, 960
         cfg.viewer.distance, cfg.viewer.elevation = 0.55, -12.0
@@ -117,6 +132,8 @@ def main():
                              -torch.sin(yaw0) * d0[:, 0] + torch.cos(yaw0) * d0[:, 1]], dim=-1).clone()
         told0 = env.command_manager.get_command("twist")[:, :2].clone()
         shape0 = microduck_mdp._og_active(env).clone()
+        angle0 = microduck_mdp._og_buffer(env, "object_axis_angle", 0).clone()
+        told_angle0 = env.command_manager.get_command("twist")[:, 2].clone()
         alive = torch.ones(N, dtype=torch.bool, device=env.device)
         pinched = torch.zeros_like(alive)
         lifted = torch.zeros_like(alive)
@@ -205,9 +222,28 @@ def main():
 
             np.savez(args.dump, true=true0.cpu().numpy(), told=told0.cpu().numpy(), shape=shape0.cpu().numpy(),
                      shapes=np.array(microduck_mdp._og_objects(env)), held=held.cpu().numpy(),
+                     angle=angle0.cpu().numpy(), told_angle=told_angle0.cpu().numpy(),
                      standing=(held & (stand_err < 0.25)).cpu().numpy(), fell=(~alive).cpu().numpy(),
                      pushed=pushed.cpu().numpy())
             print(f"  dump -> {args.dump}")
+        names = microduck_mdp._og_objects(env)
+        from mjlab_microduck.robot.grasp import GRASP_OBJECTS
+        bins = [0, 15, 35, 60, 91]
+        a_deg = angle0.abs().rad2deg()
+        for k, nm in enumerate(names):
+            m = shape0 == k
+            if not m.any():
+                continue
+            row = tot.setdefault("shape", {}).setdefault(nm, {"n": 0, "held": 0, "fell": 0, "bins": {}})
+            row["n"] += int(m.sum())
+            row["held"] += int((held & m).sum())
+            row["fell"] += int((~alive & m).sum())
+            if GRASP_OBJECTS[nm]["long"]:
+                for lo_, hi_ in zip(bins[:-1], bins[1:]):
+                    mb = m & (a_deg >= lo_) & (a_deg < hi_)
+                    b = row["bins"].setdefault(f"{lo_}-{min(hi_, 90)}", [0, 0])
+                    b[0] += int((held & mb).sum())
+                    b[1] += int(mb.sum())
         tot["missed"] = tot.get("missed", 0) + int((~held & alive).sum())
         tot["missed_standing"] = tot.get("missed_standing", 0) + int((~held & alive & (stand_err < 0.25)).sum())
         tot["pinched"] += int(pinched.sum())
@@ -229,6 +265,19 @@ def main():
     print(f"  both pads touched it at some point  {tot['pinched']}/{n}")
     print(f"  object pushed > 2 cm on the floor   {tot['pushed']}/{n}")
     print(f"  fell                                {tot['fell']}/{n}")
+    if "shape" in tot:
+        bins = None
+        print("\n  per shape: held / episodes (fell); long shapes per |true angle| bin [deg], held/episodes")
+        for nm, row in tot["shape"].items():
+            line = f"    {nm:20s} {row['held']:4d}/{row['n']:<4d} {row['held'] / max(row['n'], 1):4.0%} (fell {row['fell']})"
+            if row["bins"]:
+                line += "   " + "  ".join(f"{b}: {h}/{e}" for b, (h, e) in row["bins"].items())
+            print(line)
+        if args.dump:
+            import json
+
+            with open(args.dump.replace(".npz", "") + "_table.json", "w") as f:
+                json.dump(tot["shape"], f)
     if args.video:
         import mediapy
 

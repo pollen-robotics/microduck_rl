@@ -134,7 +134,8 @@ def test_object_range_widens_and_play_uses_the_final_one():
     xs = [s["x_range"][1] - s["x_range"][0] for s in og.OBJECT_RANGE_STAGES]
     assert xs == sorted(xs) and og.OBJECT_RANGE_STAGES[0]["step"] == 0
     train, play = load_env_cfg(TASK), load_env_cfg(TASK, play=True)
-    assert train.events["reset_object"].params["x_range"] == og.OBJECT_RANGE_STAGES[0]["x_range"]
+    first = -1 if og.WARM_START_FINAL_STAGES else 0       # v3 warm-starts from og7 at its final stage
+    assert train.events["reset_object"].params["x_range"] == og.OBJECT_RANGE_STAGES[first]["x_range"]
     assert play.events["reset_object"].params["x_range"] == og.OBJECT_RANGE_STAGES[-1]["x_range"]
     # events run in insertion order: the object is placed after the robot reset and its own size DR
     order = list(train.events)
@@ -151,3 +152,82 @@ def test_held_needs_feet_only_support():
     gate = inspect.signature(microduck_mdp.grasp_state).parameters["support_sensors"].default
     assert gate and set(gate) <= sensors
     assert cfg.rewards["grasp_lift"].params["max_lift"] == og.LIFT_FULL_M > 0.10
+
+
+# ── v3: orientation in the third command slot, long objects ──────────────────
+
+def _quat_lying(yaw):
+    r = np.sqrt(0.5)
+    ch, sh = np.cos(yaw / 2), np.sin(yaw / 2)
+    return np.array([ch * r, ch * r, sh * r, sh * r])
+
+
+def _wrap(a):
+    return (a + np.pi / 2) % np.pi - np.pi / 2
+
+
+@pytest.mark.parametrize("yaw", [-2.5, -1.2, -0.3, 0.0, 0.4, 1.4, 2.9])
+def test_axis_angle_convention(yaw):
+    """The told angle is the object's yaw relative to the robot, wrapped: a lying cylinder's axis (local z, after the
+    lying rotation) and a long box's (local y) both point along (-sin a, cos a) in the heading frame."""
+    for q, local in ((_quat_lying(yaw), [0, 0, 1.0]), (np.array([np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]), [0, 1.0, 0])):
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, q)
+        d = R.reshape(3, 3) @ np.array(local)
+        assert abs(d[2]) < 1e-9                                  # lying flat
+        assert np.isclose(_wrap(np.arctan2(-d[0], d[1])), _wrap(yaw))
+    # 0 = across the beak (axis along the robot's y), +-pi/2 = pointing ahead
+    import torch
+
+    w = microduck_mdp.wrap_axis_angle(torch.tensor([0.0, np.pi / 2, -np.pi / 2, np.pi, 3.0]))
+    assert torch.allclose(w, torch.tensor([0.0, -np.pi / 2, -np.pi / 2, 0.0, 3.0 - np.pi]), atol=1e-6)
+
+
+def test_long_objects_exist_and_compile():
+    objs = grasp.GRASP_OBJECTS
+    longs = [n for n, o in objs.items() if o["long"]]
+    assert {"object_pen", "object_marker", "object_screwdriver", "object_servo", "object_wheel"} <= set(longs)
+    assert not objs["object"]["long"] and not objs["object_ball"]["long"] and not objs["object_cyl"]["long"]
+    assert sum(objs[n]["prob"] for n in longs) > 0.6
+    for n in objs:
+        m = grasp.get_grasp_shape_spec(n).compile()
+        assert m.body_mass[1] > 0.005
+    # pens: 0.8-1.8 cm across, 10-16 cm long over their size DR
+    for n in ("object_pen", "object_marker"):
+        o = objs[n]
+        r, h = o["size"][0], o["size"][1]
+        cap = r if o["type"] == mujoco.mjtGeom.mjGEOM_CAPSULE else 0.0
+        lo = 2 * (h * o["scale"][1][0] + cap * o["scale"][0][0])
+        hi = 2 * (h * o["scale"][1][1] + cap * o["scale"][0][1])
+        assert 0.095 <= lo and hi <= 0.165, (n, lo, hi)
+        assert 0.008 <= 2 * r * o["scale"][0][0] and 2 * r * o["scale"][0][1] <= 0.0185
+
+
+def test_screwdriver_origin_is_the_bounding_box_centre():
+    m = grasp.get_grasp_shape_spec("object_screwdriver").compile()
+    d = mujoco.MjData(m)
+    mujoco.mj_forward(m, d)
+    lo, hi = [], []
+    for g in range(m.ngeom):
+        z, h = m.geom_pos[g][2], m.geom_size[g][1]
+        lo.append(z - h)
+        hi.append(z + h)
+    assert np.isclose(min(lo), -max(hi), atol=1e-9)              # symmetric about the body origin
+    hl, _ = grasp.object_footprint("object_screwdriver", m.geom_size[0])
+    assert np.isclose(hl, max(hi))
+    # the origin lies on the handle (the thick part)
+    handle = 0
+    assert m.geom_pos[handle][2] - m.geom_size[handle][1] < 0.0 < m.geom_pos[handle][2] + m.geom_size[handle][1]
+
+
+def test_v3_cfg():
+    cfg = load_env_cfg(TASK)
+    p = cfg.events["reset_object"].params
+    assert p["angle_near"] == og.ANGLE_NEAR and 0.5 < p["angle_near_prob"] < 1.0 and p["angle_noise_std"] > 0
+    assert all("long" in o and "flip" in o for o in p["objects"].values())
+    assert list(cfg.observations["critic"].terms)[-1] == "object_axis"     # the seed script appends it last
+    # extra geoms (screwdriver shaft) get the friction DR too
+    fr = cfg.events["object_screwdriver_friction"].params["asset_cfg"].geom_names
+    assert "object_screwdriver_shaft" in fr
+    # the actor obs is untouched (65-D family layout)
+    assert list(cfg.observations["actor"].terms)[-4:] == ["command", "head_command", "body_command", "mouth_command"]

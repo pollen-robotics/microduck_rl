@@ -12,6 +12,16 @@ Less explicit than the 2026-10 ground grasp (phase clock, scripted mouth, slewed
     targets past the joint ranges, joint overspeed);
   - episodes start standing with the head anywhere (it has been tracking the object).
 
+v3 (2026-12-14, after 72 robot fetches with og7: compact objects 8/10, pens 2-4/10, screwdriver 1/10): the third
+twist slot carries the object's long-axis angle (GraspTargetCommand: from the robot's lateral axis, 0 = across the
+beak, +-pi/2 = pointing ahead, wrapped to [-pi/2, pi/2), compact objects 0), and the shapes include pens, markers, a
+screwdriver, an XL330 and a roller wheel (robot/grasp.py). The runtime picks a standing place that makes the angle
+small, so 75% of the episodes lie within +-35 deg; detection noise 10 deg, 90 deg flips on near-square footprints.
+The x, y command stays the detector's box centre: on the screwdriver that point lies on the handle (bounding-box
+centre), so the policy aims there; it cannot tell which end is the handle. Trained as a warm start from og7
+(scripts/object_grasp_v3_seed.py makes the seed checkpoint: og7 never saw a non-zero angle, so its normaliser had
+zero variance on that input) with every og7 curriculum at its final stage.
+
 Model: robot/grasp.py (ground-contact robot with box beak collisions an object can enter). Built ON the ground-pick
 env, so DR / obs noise / delays / BAM are the family's. Sticky friction (elliptic cone, impratio 10): with MuJoCo's
 default cone a pinched block slides out of the beak (hold test, 2026-12-09: lost in < 3 s vs 1-4 mm of slip).
@@ -43,6 +53,7 @@ from mjlab_microduck.robot.grasp import (
     get_grasp_spec,
 )
 from mjlab_microduck.tasks import mdp as microduck_mdp
+from mjlab_microduck.tasks.microduck_velstand_env_cfg import _collapse_curricula_to_final
 from mjlab_microduck.tasks.microduck_ground_pick_env_cfg import (
     MicroduckGroundPickRlCfg,
     make_microduck_ground_pick_env_cfg,
@@ -64,6 +75,17 @@ OBJECT_OBS_NOISE = 0.020                 # [m] uniform, per axis: what the polic
 OBJECT_HALF_SCALE = {0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}   # x nominal 1.0 x 1.0 x 0.8 cm half-extents
 OBJECT_MASS_SCALE = (0.4, 2.0)           # x 12 g
 OBJECT_FRICTION = (0.8, 1.4)             # the pads' 1.5 wins on beak contacts (max rule); this is the floor's side
+
+# ── Orientation (v3) ───────────────────────────────────────────────────────────
+ANGLE_NEAR = math.radians(35.0)          # the runtime aims for a small angle ...
+ANGLE_NEAR_PROB = 0.75                   # ... so most episodes lie within +-ANGLE_NEAR, the rest anywhere
+ANGLE_NOISE_STD = math.radians(10.0)     # detection error on the told angle (Gaussian, clipped)
+ANGLE_NOISE_MAX = math.radians(30.0)
+COMPACT_ANGLE_PROB = 0.3                 # compact shapes are told 0, or (this share) a random angle that must not matter
+FEET_CLEAR_X = 0.045                     # [m] ahead of the trunk origin: the toes reach x = 0.035 at HOME
+# Warm start from og7 (MICRODUCK_WARM_START=1 restarts the step counter at 0): every curriculum of og7 is pinned at
+# its final stage, the stage og7 was trained under (AGENTS.md "Warm start != resume").
+WARM_START_FINAL_STAGES = True
 
 # ── Start pose ─────────────────────────────────────────────────────────────────
 RESET_JOINT_NOISE = 0.10                 # rad, all joints (the stand net settles up to 0.14 rad off HOME)
@@ -161,7 +183,7 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
             obj_contact(f"{o}_jaw_contact", "jaw_plate_collision", o),
             obj_contact(f"{o}_upper_contact", "upper_beak_collision", o))],
     )
-    cfg.sim.nconmax = 100          # + the parked shapes resting on the floor
+    cfg.sim.nconmax = 100          # the shapes an env does not use are parked in the air (grasp.PARK_Z)
     cfg.sim.mujoco.cone = "elliptic"
     cfg.sim.mujoco.impratio = 10.0
     cfg.episode_length_s = EPISODE_LENGTH_S
@@ -218,6 +240,7 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     critic["object_rel_grasp"] = ObservationTermCfg(func=microduck_mdp.object_pos_rel_grasp_point)
     critic["object_size"] = ObservationTermCfg(func=microduck_mdp.object_size_obs)
     critic["grasp_contacts"] = ObservationTermCfg(func=microduck_mdp.grasp_contacts_obs)
+    critic["object_axis"] = ObservationTermCfg(func=microduck_mdp.object_axis_obs)   # v3: LAST (seed appends it)
 
     # ── Events (run in insertion order: robot resets first, object size before its placement) ──
     cfg.events.pop("sample_mouth_payload")
@@ -226,6 +249,7 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
                                                  params={"ranges": dict(HEAD_RESET_RANGES)})
     for o, spec in GRASP_OBJECTS.items():
         geom = SceneEntityCfg(o, geom_names=(f"{o}_geom",))
+        all_geoms = SceneEntityCfg(o, geom_names=(f"{o}_geom", *[f"{o}_{k}" for k in spec.get("extra", {})]))
         cfg.events[f"{o}_size"] = EventTermCfg(
             func=dr.geom_size, mode="reset",
             params={"asset_cfg": geom, "operation": "scale", "ranges": dict(spec["scale"])})
@@ -235,14 +259,18 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
                     "alpha_range": (math.log(OBJECT_MASS_SCALE[0]) / 2.0, math.log(OBJECT_MASS_SCALE[1]) / 2.0)})
         cfg.events[f"{o}_friction"] = EventTermCfg(
             func=dr.geom_friction, mode="reset",
-            params={"asset_cfg": geom, "operation": "abs", "axes": [0], "ranges": OBJECT_FRICTION})
-    final = OBJECT_RANGE_STAGES[-1] if play else OBJECT_RANGE_STAGES[0]
+            params={"asset_cfg": all_geoms, "operation": "abs", "axes": [0], "ranges": OBJECT_FRICTION})
+    final = OBJECT_RANGE_STAGES[-1] if (play or WARM_START_FINAL_STAGES) else OBJECT_RANGE_STAGES[0]
     cfg.events["reset_object"] = EventTermCfg(
         func=microduck_mdp.reset_grasp_object, mode="reset",
         params={"x_range": final["x_range"], "y_range": final["y_range"], "obs_noise": OBJECT_OBS_NOISE,
                 "miss_prob": 0.0 if play else OBJECT_MISS_PROB, "miss_noise": OBJECT_MISS_NOISE,
                 "command_name": "twist",
-                "objects": {o: {k: v[k] for k in ("prob", "rest", "lying")} for o, v in GRASP_OBJECTS.items()}})
+                "angle_near": ANGLE_NEAR, "angle_near_prob": ANGLE_NEAR_PROB, "angle_noise_std": ANGLE_NOISE_STD,
+                "angle_noise_max": ANGLE_NOISE_MAX, "compact_angle_prob": 0.0 if play else COMPACT_ANGLE_PROB,
+                "feet_clear_x": FEET_CLEAR_X,
+                "objects": {o: {"prob": v["prob"], "rest": v["rest"], "lying": v["lying"], "long": v["long"],
+                                "flip": v.get("flip", 0.0)} for o, v in GRASP_OBJECTS.items()}})
 
     # ── Curriculum ──
     cfg.curriculum["action_rate_weight"].params["weight_stages"] = list(ACTION_RATE_STAGES)
@@ -253,11 +281,13 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
         cfg.curriculum["object_range"] = CurriculumTermCfg(
             func=microduck_mdp.grasp_object_range_curriculum,
             params={"event_name": "reset_object", "stages": OBJECT_RANGE_STAGES})
+    if WARM_START_FINAL_STAGES:
+        _collapse_curricula_to_final(cfg)
     return cfg
 
 
 MicroduckObjectGraspRlCfg = copy.deepcopy(MicroduckGroundPickRlCfg)
 MicroduckObjectGraspRlCfg.algorithm.symmetry_cfg = None
 MicroduckObjectGraspRlCfg.experiment_name = "object_grasp"
-MicroduckObjectGraspRlCfg.run_name = "object_grasp"
 MicroduckObjectGraspRlCfg.max_iterations = 3000
+MicroduckObjectGraspRlCfg.run_name = "og_v3"

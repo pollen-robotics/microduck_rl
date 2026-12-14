@@ -7959,11 +7959,15 @@ def _og_buffer(env: ManagerBasedRlEnv, name: str, dim: int) -> torch.Tensor:
 
 
 class GraspTargetCommand(CommandTerm):
-    """[x, y, 0]: where the object lies, in the robot's heading (yaw) frame at the start of the move.
+    """[x, y, angle]: where the object lies, in the robot's heading (yaw) frame at the start of the move.
 
-    Written once per episode by ``reset_grasp_object`` (true offset + detection noise) and held: on the robot the
-    runtime measures it when it triggers the move, so this is a constant-command episodic policy. The third slot is
-    unused (zero).
+    x, y: the object's centre (the detector's box centre) from the trunk origin [m]. angle (v3, 2026-12-14): the
+    object's long axis, measured from the robot's lateral (+y) axis, counter-clockwise seen from above (the yaw
+    convention), wrapped to [-pi/2, pi/2): 0 = lying across the beak, +-pi/2 = pointing straight ahead. Compact
+    objects are told 0 (og7 and earlier: always 0).
+
+    Written once per episode by ``reset_grasp_object`` (true value + detection noise) and held: on the robot the
+    runtime measures it when it triggers the move, so this is a constant-command episodic policy.
     """
 
     cfg: "GraspTargetCommandCfg"
@@ -7976,9 +7980,9 @@ class GraspTargetCommand(CommandTerm):
     def command(self) -> torch.Tensor:
         return self._command
 
-    def set_target(self, env_ids: torch.Tensor, xy: torch.Tensor) -> None:
+    def set_target(self, env_ids: torch.Tensor, xy: torch.Tensor, angle: torch.Tensor | None = None) -> None:
         self._command[env_ids, :2] = xy
-        self._command[env_ids, 2] = 0.0
+        self._command[env_ids, 2] = 0.0 if angle is None else angle
 
     def _update_metrics(self) -> None:
         pass
@@ -8041,6 +8045,11 @@ def _og_object_pos(env: ManagerBasedRlEnv) -> torch.Tensor:
     return _og_pick(env, [env.scene[n].data.root_link_pos_w for n in _og_objects(env)])
 
 
+def wrap_axis_angle(a: torch.Tensor) -> torch.Tensor:
+    """An axis direction (defined modulo pi) wrapped to [-pi/2, pi/2)."""
+    return torch.remainder(a + 0.5 * math.pi, math.pi) - 0.5 * math.pi
+
+
 def reset_grasp_object(
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
@@ -8052,17 +8061,39 @@ def reset_grasp_object(
     objects: dict | None = None,
     miss_prob: float = 0.0,
     miss_noise: float = 0.05,
+    angle_near: float = 0.0,
+    angle_near_prob: float = 1.0,
+    angle_noise_std: float = 0.0,
+    angle_noise_max: float = 0.5,
+    compact_angle_prob: float = 0.0,
+    angle_override: float | None = None,
+    feet_clear_x: float | None = None,
+    feet_clear_y: float = 0.075,
 ):
-    """Lay the object on the floor at a uniform offset in front of the robot (heading frame), random yaw, and tell the
-    policy where it is: the offset + uniform detection noise (``obs_noise``, per axis) goes into the grasp-target
-    command. Reads the robot root from qpos, so register AFTER the robot reset events and the object size DR.
-    ``x_range`` / ``y_range`` are widened by ``grasp_object_range_curriculum``.
+    """Lay the object on the floor at a uniform offset in front of the robot (heading frame) and tell the policy where
+    it is: the offset + uniform detection noise (``obs_noise``, per axis) goes into the grasp-target command. Reads the
+    robot root from qpos, so register AFTER the robot reset events and the object size DR. ``x_range`` / ``y_range``
+    are widened by ``grasp_object_range_curriculum``.
 
     ``objects`` = {entity name: {"prob": p, "rest": index of the geom size that is its resting half-height,
-    "lying": cylinder laid on its side}}: each env draws ONE shape per episode, the others are parked on the floor
-    0.6 m away. Default: the single box ``asset_name``."""
+    "lying": cylinder laid on its side, "long": it has a long axis, "flip": chance the told axis is 90 deg off}}:
+    each env draws ONE shape per episode, the others are parked high in the air (grasp.PARK_Z). Default: the single box
+    ``asset_name``.
+
+    Orientation (v3): a long object's axis angle (command slot 3, see GraspTargetCommand) is uniform in
+    +-``angle_near`` with probability ``angle_near_prob``, else uniform over the whole half turn; which end points
+    where is random. The policy is told it + Gaussian noise (``angle_noise_std``, clipped at ``angle_noise_max``),
+    90 deg off with the shape's "flip" probability. Compact objects lie at a random yaw and are told 0, or with
+    ``compact_angle_prob`` a random angle (whatever the runtime says about them must not matter). ``angle_override``
+    (evals): every episode is told this angle (og7 = 0).
+
+    ``feet_clear_x``: a long object must not lie on the feet. Its axis is sampled at 9 points; any point within
+    ``feet_clear_y`` of the robot's centre line that is less than ``feet_clear_x`` + its half-width ahead of the
+    trunk origin pushes the whole object forward by the shortfall (the command follows the true position)."""
     if env_ids is None or len(env_ids) == 0:
         return
+    from mjlab_microduck.robot.grasp import GRASP_OBJECTS, PARK_DX, PARK_X0, PARK_Y, PARK_Z, object_footprint
+
     env_ids = env_ids.to(env.device)
     robot: Entity = env.scene["robot"]
     names = _og_objects(env)
@@ -8075,38 +8106,84 @@ def reset_grasp_object(
     yaw = torch.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
     cy, sy = torch.cos(yaw), torch.sin(yaw)
     n = len(env_ids)
-    lo = torch.tensor([x_range[0], y_range[0]], device=env.device)
-    hi = torch.tensor([x_range[1], y_range[1]], device=env.device)
-    off = lo + (hi - lo) * torch.rand(n, 2, device=env.device)
-    oyaw = (torch.rand(n, device=env.device) * 2 - 1) * math.pi
+    dev = env.device
+    lo = torch.tensor([x_range[0], y_range[0]], device=dev)
+    hi = torch.tensor([x_range[1], y_range[1]], device=dev)
+    off = lo + (hi - lo) * torch.rand(n, 2, device=dev)
+
+    # which shapes are long, their footprint (per env, after the size DR) and their 90-degree flip chance
+    is_long = torch.tensor([bool(objects.get(nm, {}).get("long", False)) for nm in names], device=dev)[active]
+    flip_p = torch.tensor([float(objects.get(nm, {}).get("flip", 0.0)) for nm in names], device=dev)[active]
+    half_len = torch.zeros(n, device=dev)
+    half_w = torch.zeros(n, device=dev)
+    for k, nm in enumerate(names):
+        here = active == k
+        if not here.any() or nm not in GRASP_OBJECTS:
+            continue
+        sz = _og_geom_size(env, nm)[env_ids][here]
+        hl, hw = object_footprint(nm, sz.T)
+        half_len[here] = hl if torch.is_tensor(hl) else torch.full_like(sz[:, 0], float(hl))
+        half_w[here] = hw if torch.is_tensor(hw) else torch.full_like(sz[:, 0], float(hw))
+
+    # true axis angle in the heading frame, and the body yaw that realises it (+ pi: the ends are random)
+    near = torch.rand(n, device=dev) < angle_near_prob
+    theta = torch.where(near, (torch.rand(n, device=dev) * 2 - 1) * angle_near,
+                        (torch.rand(n, device=dev) - 0.5) * math.pi)
+    rel_yaw = theta + math.pi * (torch.rand(n, device=dev) < 0.5).float()
+    rel_yaw = torch.where(is_long, rel_yaw, (torch.rand(n, device=dev) * 2 - 1) * math.pi)
+
+    # long objects off the feet: push forward by the largest shortfall along the axis
+    if feet_clear_x is not None:
+        s = torch.linspace(-1.0, 1.0, 9, device=dev).unsqueeze(0)
+        ax, ay = -torch.sin(theta).unsqueeze(1), torch.cos(theta).unsqueeze(1)
+        px = off[:, :1] + s * half_len.unsqueeze(1) * ax
+        py = off[:, 1:] + s * half_len.unsqueeze(1) * ay
+        need = (feet_clear_x + half_w.unsqueeze(1)) - px
+        need = torch.where(py.abs() < feet_clear_y, need, torch.zeros_like(need)).amax(1).clamp(min=0.0)
+        off[:, 0] += torch.where(is_long, need, torch.zeros_like(need))
+
+    oyaw = yaw + rel_yaw
     floor_z = _env_origin_z(env, env_ids)
     spawn = _og_buffer(env, "object_spawn", 3)
+    true_angle = _og_buffer(env, "object_axis_angle", 0)
+    true_angle[env_ids] = torch.where(is_long, wrap_axis_angle(theta), torch.zeros_like(theta))
+    _og_buffer(env, "object_is_long", 0)[env_ids] = is_long.float()
     for k, nm in enumerate(names):
         spec = objects.get(nm, {"rest": 2, "lying": False})
         obj: Entity = env.scene[nm]
         here = active == k
-        pose = torch.zeros(n, 7, device=env.device)
-        # the active one in front of the robot, the others parked out of reach (they stay in the world: MuJoCo Warp
-        # shares one model across envs, a shape cannot be switched off per env)
-        px = torch.where(here, off[:, 0], torch.full_like(off[:, 0], 0.6 + 0.12 * k))
-        py = torch.where(here, off[:, 1], torch.full_like(off[:, 1], 0.6))
+        pose = torch.zeros(n, 7, device=dev)
+        # the active one in front of the robot, the others parked out of reach, axes parallel (they stay in the
+        # world: MuJoCo Warp shares one model across envs, a shape cannot be switched off per env)
+        px = torch.where(here, off[:, 0], torch.full_like(off[:, 0], PARK_X0 + PARK_DX * k))
+        py = torch.where(here, off[:, 1], torch.full_like(off[:, 1], PARK_Y))
         pose[:, 0] = root[:, 0] + cy * px - sy * py
         pose[:, 1] = root[:, 1] + sy * px + cy * py
-        pose[:, 2] = floor_z + _og_geom_size(env, nm)[env_ids][:, int(spec["rest"])] + 0.0005
-        ch, sh = torch.cos(oyaw / 2), torch.sin(oyaw / 2)
-        if spec.get("lying"):      # cylinder axis (local z) laid horizontal, then yawed: q_yaw * q_x90
+        pose[:, 2] = floor_z + torch.where(here, _og_geom_size(env, nm)[env_ids][:, int(spec["rest"])] + 0.0005,
+                                           torch.full_like(floor_z, PARK_Z))
+        y_k = torch.where(here, oyaw, yaw)
+        ch, sh = torch.cos(y_k / 2), torch.sin(y_k / 2)
+        if spec.get("lying"):      # cylinder axis (local z) laid along local y, then yawed: q_yaw * q_x90
             r = math.sqrt(0.5)
             pose[:, 3], pose[:, 4], pose[:, 5], pose[:, 6] = ch * r, ch * r, sh * r, sh * r
         else:
             pose[:, 3], pose[:, 6] = ch, sh
         obj.write_root_link_pose_to_sim(pose, env_ids)
-        obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids)
+        obj.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=dev), env_ids)
         spawn[env_ids[here]] = pose[here][:, :3]
     # ``miss_prob`` of the episodes are told a position up to ``miss_noise`` off: on the robot (2026-12-10) a cap
     # 3-4 cm nearer than declared left it head-down on the floor for the whole move
-    amp = torch.where(torch.rand(n, 1, device=env.device) < miss_prob, miss_noise, obs_noise)
-    noise = (torch.rand(n, 2, device=env.device) * 2 - 1) * amp
-    env.command_manager.get_term(command_name).set_target(env_ids, off + noise)
+    amp = torch.where(torch.rand(n, 1, device=dev) < miss_prob, miss_noise, obs_noise)
+    noise = (torch.rand(n, 2, device=dev) * 2 - 1) * amp
+    # what the runtime says about the angle
+    told = theta + (torch.randn(n, device=dev) * angle_noise_std).clamp(-angle_noise_max, angle_noise_max)
+    told = told + 0.5 * math.pi * (torch.rand(n, device=dev) < flip_p).float()
+    compact_told = torch.where(torch.rand(n, device=dev) < compact_angle_prob,
+                               (torch.rand(n, device=dev) - 0.5) * math.pi, torch.zeros(n, device=dev))
+    told = wrap_axis_angle(torch.where(is_long, told, compact_told))
+    if angle_override is not None:
+        told = torch.full_like(told, float(angle_override))
+    env.command_manager.get_term(command_name).set_target(env_ids, off + noise, told)
 
 
 def grasp_object_range_curriculum(
@@ -8396,6 +8473,42 @@ def held_stillness_penalty(env: ManagerBasedRlEnv, joint_indices: list | None = 
     speed = asset.data.joint_vel[:, _servo_joint_ids(env, asset)][:, idx].abs().mean(-1)
     up = -asset.data.projected_gravity_b[:, 2] > math.cos(math.radians(20.0))
     return -(st["held"] & up).float() * speed
+
+
+def grasp_object_axis_angle(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """(num_envs,) the active object's long-axis angle NOW, in the robot's heading frame, with the command's
+    convention (GraspTargetCommand: from the lateral axis, counter-clockwise, wrapped to [-pi/2, pi/2)); 0 for compact
+    shapes. Long boxes have their axis along local y, lying cylinders / capsules along local z (robot/grasp.py)."""
+    from mjlab_microduck.robot.grasp import GRASP_OBJECTS
+
+    c = _og_cache(env)
+    if "object_local_axis" not in c:
+        ax = []
+        for nm in _og_objects(env):
+            o = GRASP_OBJECTS.get(nm, {})
+            ax.append((0.0, 0.0, 1.0) if o.get("lying") else (0.0, 1.0, 0.0))
+        c["object_local_axis"] = torch.tensor(ax, device=env.device)
+        c["object_long"] = torch.tensor([bool(GRASP_OBJECTS.get(nm, {}).get("long", False))
+                                         for nm in _og_objects(env)], device=env.device)
+    active = _og_active(env)
+    quat = _og_pick(env, [env.scene[n].data.root_link_quat_w for n in _og_objects(env)])
+    axis_w = torch.bmm(matrix_from_quat(quat), c["object_local_axis"][active].unsqueeze(-1)).squeeze(-1)
+    rq = env.scene["robot"].data.root_link_quat_w
+    ryaw = torch.atan2(2.0 * (rq[:, 0] * rq[:, 3] + rq[:, 1] * rq[:, 2]), 1.0 - 2.0 * (rq[:, 2] ** 2 + rq[:, 3] ** 2))
+    dx = torch.cos(ryaw) * axis_w[:, 0] + torch.sin(ryaw) * axis_w[:, 1]
+    dy = -torch.sin(ryaw) * axis_w[:, 0] + torch.cos(ryaw) * axis_w[:, 1]
+    ang = wrap_axis_angle(torch.atan2(-dx, dy))
+    return torch.where(c["object_long"][active], ang, torch.zeros_like(ang))
+
+
+def object_axis_obs(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """CRITIC-ONLY: [cos 2a, sin 2a] x long, long (a = the object's axis angle now, continuous through the wrap)."""
+    from mjlab_microduck.robot.grasp import GRASP_OBJECTS
+
+    a = grasp_object_axis_angle(env)
+    long = torch.tensor([bool(GRASP_OBJECTS.get(nm, {}).get("long", False)) for nm in _og_objects(env)],
+                        device=env.device)[_og_active(env)].float()
+    return torch.stack([torch.cos(2 * a) * long, torch.sin(2 * a) * long, long], dim=-1)
 
 
 def object_size_obs(env: ManagerBasedRlEnv, asset_name: str = "object") -> torch.Tensor:

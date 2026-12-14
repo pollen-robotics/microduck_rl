@@ -129,42 +129,101 @@ GRASP_OBJECT_CFG = EntityCfg(
     init_state=EntityCfg.InitialStateCfg(pos=(0.15, 0.0, OBJECT_HALF[2])),
 )
 
-# ── More shapes (og6, 2026-12-10) ──────────────────────────────────────────────
+# ── More shapes (og6, 2026-12-10; long objects v3, 2026-12-14) ───────────────
 # One entity per shape; each env grasps ONE of them per episode and the others are parked out of reach
-# (mdp.reset_grasp_object). "rest" = index of the geom size that is the resting half-height, "lying" = cylinder on
-# its side, "scale" = per-axis dr.geom_size ranges, "prob" = share of episodes.
-#   object       box 2.0 x 2.0 x 1.6 cm, 12 g (the og1-og5 object)
-#   object_cyl   upright cylinder, 2.2 cm across, 1.8 cm tall, 10 g (bottle cap, stack of coins)
-#   object_roll  cylinder on its side, 1.6 cm across, 4.4 cm long, 18 g (AA battery, marker): it rolls
-#   object_ball  sphere, 2.2 cm, 8 g
-#   object_bar   bar 1.2 x 6.0 x 1.2 cm, 10 g (pen piece, stick): random yaw puts it along or across the beak
-_B, _C, _S = mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE
+# (mdp.reset_grasp_object). "rest" = index of the geom size that is the resting half-height, "lying" = cylinder /
+# capsule on its side, "scale" = per-axis dr.geom_size ranges (of the FIRST geom), "prob" = share of episodes.
+# "long" = the object has a long axis the runtime reports as the command's angle (v3 contract, mdp.GraspTargetCommand):
+# every long shape is built with that axis along its local y (box) or local z (cylinder / capsule, laid along y by
+# the lying rotation), so the angle in the robot heading frame is the object's yaw relative to the robot, wrapped to
+# [-pi/2, pi/2). Compact shapes are told 0. "flip" = probability the runtime gets the axis 90 deg wrong
+# (near-square footprints). "extra" = extra geoms {name suffix: (type, size, pos (local), mass)}.
+#   object       box 2.0 x 2.0 x 1.6 cm, 12 g (the og1-og5 object)                                   compact
+#   object_cyl   upright cylinder, 2.2 cm across, 1.8 cm tall, 10 g (bottle cap, stack of coins)      compact
+#   object_ball  sphere, 2.2 cm, 8 g                                                                  compact
+#   object_roll  cylinder on its side, 1.6 cm across, 4.4 cm long, 18 g (AA battery, marker)          long
+#   object_bar   bar 1.2 x 6.0 x 1.2 cm, 10 g (pen piece, stick)                                     long
+#   object_pen   capsule on its side, 0.8-1.2 cm across, 11-16 cm long, 8 g (criterium / ballpoint pen)  long
+#   object_marker cylinder on its side, 1.2-1.8 cm across, 10-15 cm long, 14 g (whiteboard pen)       long
+#   object_screwdriver  handle cylinder 2.0-3.0 cm across x 9 cm + coaxial shaft 0.6 cm x 8 cm, 37 g:
+#                the body origin is the CENTRE OF THE BOUNDING BOX (what the detector reports), which lies on the
+#                handle 0.5 cm from its shaft end; the shaft rests ~1 cm above the floor (real ones tilt)  long
+#   object_servo box 3.4 x 2.6 x 2.0 cm (an XL330 lying on its largest face), 18 g                  long, flip 0.25
+#   object_wheel cylinder on its side, 2.4 cm across, 2.2 cm long, 15 g (roller wheel)              long, flip 0.5
+_B, _C, _S, _K = (mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE,
+                  mujoco.mjtGeom.mjGEOM_CAPSULE)
+SCREWDRIVER_HANDLE = (0.0125, 0.045)       # radius, half-length [m]
+SCREWDRIVER_SHAFT = (0.003, 0.040)
 GRASP_OBJECTS = {
-    "object": dict(type=_B, size=OBJECT_HALF, mass=OBJECT_MASS, rest=2, lying=False, prob=0.3,
+    "object": dict(type=_B, size=OBJECT_HALF, mass=OBJECT_MASS, rest=2, lying=False, prob=0.12, long=False,
                    scale={0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}),
-    "object_cyl": dict(type=_C, size=(0.011, 0.009, 0.0), mass=0.010, rest=1, lying=False, prob=0.2,
+    "object_cyl": dict(type=_C, size=(0.011, 0.009, 0.0), mass=0.010, rest=1, lying=False, prob=0.08, long=False,
                        scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
-    "object_roll": dict(type=_C, size=(0.008, 0.022, 0.0), mass=0.018, rest=0, lying=True, prob=0.2,
-                        scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
-    "object_ball": dict(type=_S, size=(0.011, 0.0, 0.0), mass=0.008, rest=0, lying=False, prob=0.15,
+    "object_ball": dict(type=_S, size=(0.011, 0.0, 0.0), mass=0.008, rest=0, lying=False, prob=0.05, long=False,
                         scale={0: (0.7, 1.3)}),
-    "object_bar": dict(type=_B, size=(0.006, 0.030, 0.006), mass=0.010, rest=2, lying=False, prob=0.15,
-                       scale={0: (0.7, 1.4), 1: (0.6, 1.2), 2: (0.7, 1.4)}),
+    "object_roll": dict(type=_C, size=(0.008, 0.022, 0.0), mass=0.018, rest=0, lying=True, prob=0.08, long=True,
+                        flip=0.05, scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
+    "object_bar": dict(type=_B, size=(0.006, 0.030, 0.006), mass=0.010, rest=2, lying=False, prob=0.07, long=True,
+                       flip=0.02, scale={0: (0.7, 1.4), 1: (0.6, 1.2), 2: (0.7, 1.4)}),
+    "object_pen": dict(type=_K, size=(0.005, 0.0625, 0.0), mass=0.008, rest=0, lying=True, prob=0.13, long=True,
+                       flip=0.02, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
+    "object_marker": dict(type=_C, size=(0.0075, 0.0625, 0.0), mass=0.014, rest=0, lying=True, prob=0.13, long=True,
+                          flip=0.02, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
+    "object_screwdriver": dict(type=_C, size=(SCREWDRIVER_HANDLE[0], SCREWDRIVER_HANDLE[1], 0.0), mass=0.022,
+                               rest=0, lying=True, prob=0.12, long=True, flip=0.02, scale={0: (0.8, 1.2)},
+                               pos=(0.0, 0.0, -SCREWDRIVER_SHAFT[1]),
+                               extra={"shaft": (_C, SCREWDRIVER_SHAFT, (0.0, 0.0, SCREWDRIVER_HANDLE[1]), 0.015)}),
+    "object_servo": dict(type=_B, size=(0.013, 0.017, 0.010), mass=0.018, rest=2, lying=False, prob=0.11, long=True,
+                         flip=0.25, scale={0: (0.95, 1.05), 1: (0.95, 1.05), 2: (0.95, 1.05)}),
+    "object_wheel": dict(type=_C, size=(0.012, 0.011, 0.0), mass=0.015, rest=0, lying=True, prob=0.11, long=True,
+                         flip=0.5, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
 }
 _OBJECT_RGBA = {"object": [0.15, 0.45, 0.95, 1.0], "object_cyl": [0.95, 0.55, 0.15, 1.0],
                 "object_roll": [0.2, 0.75, 0.35, 1.0], "object_ball": [0.9, 0.25, 0.3, 1.0],
-                "object_bar": [0.65, 0.4, 0.9, 1.0]}
+                "object_bar": [0.65, 0.4, 0.9, 1.0], "object_pen": [0.1, 0.1, 0.1, 1.0],
+                "object_marker": [0.95, 0.95, 0.95, 1.0], "object_screwdriver": [0.85, 0.15, 0.1, 1.0],
+                "object_servo": [0.12, 0.12, 0.14, 1.0], "object_wheel": [0.95, 0.8, 0.1, 1.0]}
+# Where the shapes an env does not use are parked (heading frame [m]): HIGH IN THE AIR, spread out. They free-fall
+# 177 m over a 6 s episode and never touch anything: with ten shapes resting on the floor the contacts made the
+# collection 4x slower (v3 smoke test, 2026-12-14).
+PARK_X0, PARK_DX, PARK_Y, PARK_Z = 0.6, 0.2, 0.6, 250.0
+
+
+def _geom_size(gtype, size) -> list:
+    return list(size) if gtype == _B else [v for v in size if v > 0]
+
+
+def object_footprint(name: str, size) -> tuple:
+    """(half-length along the long axis, half-width) on the floor of shape ``name`` given its first geom's MuJoCo
+    size (per env after DR). Compact shapes: their largest horizontal half-extent both ways."""
+    o = GRASP_OBJECTS[name]
+    t = o["type"]
+    if t == _B:
+        hl, hw = size[1], size[0]
+    elif t == _S:
+        return size[0], size[0]
+    elif o["lying"]:
+        hl, hw = size[1] + (size[0] if t == _K else 0.0), size[0]
+        if "extra" in o:   # screwdriver: the bounding box runs from the handle end to the shaft tip
+            hl = size[1] + o["extra"]["shaft"][1][1]
+    else:
+        hl = hw = size[0]
+    return hl, hw
 
 
 def get_grasp_shape_spec(name: str) -> mujoco.MjSpec:
-    """The free body ``name`` with one geom ``<name>_geom`` (for "object": the og1-og5 box, same names)."""
+    """The free body ``name`` with its geom ``<name>_geom`` (for "object": the og1-og5 box, same names) and its
+    extra geoms ``<name>_<suffix>``."""
     o = GRASP_OBJECTS[name]
     spec = mujoco.MjSpec()
-    body = spec.worldbody.add_body(name=name, pos=[0.6, 0.6, 0.02])
+    body = spec.worldbody.add_body(name=name, pos=[PARK_X0 + PARK_DX * list(GRASP_OBJECTS).index(name), PARK_Y, PARK_Z])
     body.add_freejoint(name=f"{name}_free")
-    size = [v for v in o["size"] if v > 0] if o["type"] != _B else list(o["size"])
-    body.add_geom(name=f"{name}_geom", type=o["type"], size=size, mass=o["mass"], rgba=_OBJECT_RGBA[name],
+    body.add_geom(name=f"{name}_geom", type=o["type"], size=_geom_size(o["type"], o["size"]), mass=o["mass"],
+                  pos=list(o.get("pos", (0.0, 0.0, 0.0))), rgba=_OBJECT_RGBA[name],
                   condim=4, friction=[1.2, 0.02, 0.0001])
+    for suffix, (gtype, size, pos, mass) in o.get("extra", {}).items():
+        body.add_geom(name=f"{name}_{suffix}", type=gtype, size=_geom_size(gtype, size), mass=mass, pos=list(pos),
+                      rgba=[0.75, 0.75, 0.78, 1.0], condim=4, friction=[1.2, 0.02, 0.0001])
     return spec
 
 
@@ -173,5 +232,5 @@ def grasp_object_cfgs() -> dict:
     import functools
 
     return {n: EntityCfg(spec_fn=functools.partial(get_grasp_shape_spec, n),
-                         init_state=EntityCfg.InitialStateCfg(pos=(0.6 + 0.12 * k, 0.6, 0.02)))
+                         init_state=EntityCfg.InitialStateCfg(pos=(PARK_X0 + PARK_DX * k, PARK_Y, PARK_Z)))
             for k, n in enumerate(GRASP_OBJECTS)}

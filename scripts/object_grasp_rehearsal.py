@@ -9,6 +9,12 @@ idle (closed) and the policy owns the mouth (ONNX metadata `mouth=policy`).
 
   uv run python scripts/object_grasp_rehearsal.py logs/onnx/object_grasp_og5_2250.onnx --trials 50
   uv run python scripts/object_grasp_rehearsal.py <onnx> --trials 3 --video out.mp4      # offscreen, MUJOCO_GL=egl on Linux
+  ... --shape object_pen --angle-deg 20       # v3: a long shape (robot/grasp.py), axis 20 deg off across-the-beak
+  ... --shape object_pen --told-angle-deg 0   # what og7 knew (angle slot 0)
+
+The told angle (third twist slot) follows the v3 contract (mdp.GraspTargetCommand): the object's long axis from the
+robot's lateral axis, counter-clockwise, wrapped to [-90, 90) deg, 0 for compact shapes; default = the true angle +
+10 deg Gaussian noise. Without --angle-deg the true angle follows the training mix.
 """
 
 import argparse
@@ -32,7 +38,7 @@ _spec.loader.exec_module(ip)
 DT, DECIMATION = 0.005, 4
 
 
-def build_spec() -> mujoco.MjSpec:
+def build_spec(shape: str = "object") -> mujoco.MjSpec:
     """The env's scene on CPU: grasp robot + its collision settings (grasp.GRASP_COLLISION), floor, block."""
     spec = grasp.get_grasp_spec()
     c = grasp.GRASP_COLLISION
@@ -51,7 +57,7 @@ def build_spec() -> mujoco.MjSpec:
     spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05],
                             rgba=[0.25, 0.32, 0.42, 1.0])
     spec.worldbody.add_light(pos=[0, 0, 1.5], dir=[0, 0, -1])
-    spec.attach(grasp.get_grasp_object_spec(), prefix="", frame=spec.worldbody.add_frame())
+    spec.attach(grasp.get_grasp_shape_spec(shape), prefix="", frame=spec.worldbody.add_frame())
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
     spec.option.impratio = 10.0
     spec.visual.global_.offwidth, spec.visual.global_.offheight = 960, 720      # --video
@@ -81,24 +87,32 @@ def main():
     p.add_argument("--video", default=None)
     p.add_argument("--command", default=None, help="x,y,z fed to the policy instead of the block's position "
                    "(what a wrong or absurd position does)")
+    p.add_argument("--shape", default="object", help="entity of robot/grasp.py GRASP_OBJECTS")
+    p.add_argument("--angle-deg", type=float, default=None, help="true axis angle (long shapes)")
+    p.add_argument("--told-angle-deg", type=float, default=None, help="angle fed to the policy (default: true + noise)")
+    p.add_argument("--angle-noise-deg", type=float, default=10.0)
     args = p.parse_args()
     rng = np.random.default_rng(args.seed)
 
     bam_model = ip.load_bam_model(ip.BAM_KP_FW, args.vin, 0.0)
     model, data, bam_ctrl, _ = ip.load_mujoco_with_bam(
         None, bam_model, DT, 0.1, ip.BAM_VIN_MIN,
-        per_joint_motors=() if args.plastic_gears else ip.BAM_PER_JOINT_MOTORS, spec=build_spec())
+        per_joint_motors=() if args.plastic_gears else ip.BAM_PER_JOINT_MOTORS, spec=build_spec(args.shape))
     policy = ip.PolicyInference(model, data, walking_onnx_path=args.onnx, action_scale=1.0, bam_ctrl=bam_ctrl,
                                 use_projected_gravity=True, new_cmd_obs=True)
     assert policy.mouth_owner(policy.ort_session) == "policy", "export with --mouth policy"
 
     def bid(n): return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, n)
     def gid(n): return mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, n)
-    obj, head, jaw, floor = bid("object"), bid(grasp.HEAD_BODY), bid(grasp.JAW_BODY), gid("floor")
+    shape = grasp.GRASP_OBJECTS[args.shape]
+    obj, head, jaw, floor = bid(args.shape), bid(grasp.HEAD_BODY), bid(grasp.JAW_BODY), gid("floor")
     pad_up, pad_low = gid("upper_beak_collision"), gid("jaw_plate_collision")
     obj_adr = model.jnt_qposadr[model.body_jntadr[obj]]
     trunk_adr = policy._trunk_qpos_adr
-    half_z = float(model.geom_size[gid("object_geom")][2])
+    size0 = model.geom_size[gid(f"{args.shape}_geom")]
+    half_z = float(size0[shape["rest"]])
+    half_len, half_w = grasp.object_footprint(args.shape, size0)
+    res_bins = {}
     st = og.OBJECT_RANGE_STAGES[args.stage]
     steps = int(args.seconds / (DT * DECIMATION))
     body = list(layout.LEGS + layout.NECK)
@@ -117,11 +131,33 @@ def main():
         for i, adr in enumerate(policy.joint_qpos_indices):
             data.qpos[adr] = q[i]
         ox, oy = rng.uniform(*st["x_range"]), rng.uniform(*st["y_range"])
-        yaw = rng.uniform(-math.pi, math.pi)
-        data.qpos[obj_adr:obj_adr + 7] = [ox, oy, half_z, math.cos(yaw / 2), 0, 0, math.sin(yaw / 2)]
+        if shape["long"]:
+            if args.angle_deg is not None:
+                theta = math.radians(args.angle_deg)
+            elif rng.random() < og.ANGLE_NEAR_PROB:
+                theta = rng.uniform(-og.ANGLE_NEAR, og.ANGLE_NEAR)
+            else:
+                theta = rng.uniform(-math.pi / 2, math.pi / 2)
+            yaw = theta + math.pi * (rng.random() < 0.5)
+            # off the feet, like reset_grasp_object
+            sp = np.linspace(-1, 1, 9)
+            px, py = ox - sp * half_len * math.sin(theta), oy + sp * half_len * math.cos(theta)
+            need = np.where(np.abs(py) < 0.075, og.FEET_CLEAR_X + half_w - px, 0.0).max()
+            ox += max(0.0, need)
+            told = theta + float(np.clip(rng.normal() * math.radians(args.angle_noise_deg), -og.ANGLE_NOISE_MAX,
+                                         og.ANGLE_NOISE_MAX))
+            told = (told + math.pi / 2) % math.pi - math.pi / 2
+        else:
+            theta, yaw, told = 0.0, rng.uniform(-math.pi, math.pi), 0.0
+        if args.told_angle_deg is not None:
+            told = math.radians(args.told_angle_deg)
+        ch, sh = math.cos(yaw / 2), math.sin(yaw / 2)
+        quat = [ch * math.sqrt(0.5), ch * math.sqrt(0.5), sh * math.sqrt(0.5), sh * math.sqrt(0.5)] if shape["lying"] \
+            else [ch, 0, 0, sh]
+        data.qpos[obj_adr:obj_adr + 7] = [ox, oy, half_z + 0.0005, *quat]
         policy.last_action[:] = 0.0
         policy.set_mouth(layout.MOUTH_CLOSED)          # the daemon's idle mouth command
-        policy.set_vel_cmd(ox + rng.uniform(-1, 1) * args.obs_noise, oy + rng.uniform(-1, 1) * args.obs_noise, 0.0)
+        policy.set_vel_cmd(ox + rng.uniform(-1, 1) * args.obs_noise, oy + rng.uniform(-1, 1) * args.obs_noise, told)
         if args.command:
             policy.set_vel_cmd(*[float(v) for v in args.command.split(",")])
         policy._update_command()
@@ -158,6 +194,10 @@ def main():
                 cam.distance, cam.elevation, cam.azimuth = 0.55, -12.0, 100.0
                 renderer.update_scene(data, cam)
                 frames.append(renderer.render())
+        b = min(int(abs(math.degrees(theta)) // 15), 5) * 15
+        bb = res_bins.setdefault(b, [0, 0])
+        bb[0] += bool(held and not fell)
+        bb[1] += 1
         res["fell"] += fell
         res["pinched"] += pinched_ever
         if held and not fell:
@@ -169,7 +209,7 @@ def main():
                 res["t_up"].append(t_up)
 
     n = args.trials
-    print(f"\n{args.onnx}: {n} trials, CPU MuJoCo + BAM, block x {st['x_range']} y {st['y_range']}")
+    print(f"\n{args.onnx}: {n} trials, {args.shape}, CPU MuJoCo + BAM, x {st['x_range']} y {st['y_range']}")
     print(f"  block held at the end, on the feet only   {res['held']}/{n}")
     print(f"  held and within 0.25 rad of standing      {res['standing']}/{n}")
     print(f"  both pads touched it at some point        {res['pinched']}/{n}")
@@ -179,6 +219,8 @@ def main():
               f"median {np.median(res['pose']):.2f} rad")
     if res["t_up"]:
         print(f"  time to standing with the block: median {np.median(res['t_up']):.2f} s (n={len(res['t_up'])})")
+    if shape["long"]:
+        print("  held per |true angle| bin [deg]: " + "  ".join(f"{b}-{b + 15}: {h}/{e}" for b, (h, e) in sorted(res_bins.items())))
     if args.video:
         import mediapy
 
