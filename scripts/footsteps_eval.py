@@ -20,7 +20,12 @@ from mjlab.envs import ManagerBasedRlEnv
 from mjlab.tasks.registry import load_env_cfg
 
 import mjlab_microduck.tasks  # noqa: F401
+from mjlab_microduck import footsteps as fs
+from mjlab_microduck import layout
 from mjlab_microduck.tasks.microduck_footsteps_env_cfg import COMMAND_NAME
+
+TW0 = layout.OBS["twist"][0]
+SPACING = fs.FEET_SPACING
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--onnx", required=True)
@@ -31,6 +36,10 @@ ap.add_argument("--warmup", type=float, default=1.0, help="steps before this tim
 ap.add_argument("--pushes", action="store_true", help="keep the push events of the play cfg")
 ap.add_argument("--seed", type=int, default=0)
 ap.add_argument("--out", default=None, help="save the raw records (.npz)")
+ap.add_argument("--as-twist", type=float, default=None, metavar="T",
+                help="run a TWIST walker (velstand) on the footstep targets: the twist slot gets the body twist that lands "
+                     "the target in one step of T seconds, (dx, dy -+ spacing, dθ) / T, clipped to --twist-max")
+ap.add_argument("--twist-max", type=float, nargs=3, default=(0.15, 0.08, 0.6))
 A = ap.parse_args()
 DEV = "cuda:0"
 torch.manual_seed(A.seed)
@@ -61,7 +70,15 @@ n_switch = n_valid = n_fell = 0
 with torch.no_grad():
     for i in range(int(A.T / dt)):
         prev = term.last_step.clone()  # the step being executed (overwritten when the next one is sampled)
-        act = torch.as_tensor(sess.run(None, {"obs": obs["actor"].cpu().numpy().astype(np.float32)})[0], device=DEV)
+        a_obs = obs["actor"]
+        if A.as_twist:
+            a_obs = a_obs.clone()
+            tw = a_obs[:, TW0:TW0 + 3]
+            side = torch.sign(tw[:, 1]).where(tw[:, 1] != 0, torch.ones_like(tw[:, 1]))
+            mx = torch.tensor(A.twist_max, device=DEV)
+            v = torch.stack([tw[:, 0], tw[:, 1] - side * SPACING, tw[:, 2]], 1) / A.as_twist
+            a_obs[:, TW0:TW0 + 3] = torch.maximum(torch.minimum(v, mx), -mx)
+        act = torch.as_tensor(sess.run(None, {"obs": a_obs.cpu().numpy().astype(np.float32)})[0], device=DEV)
         obs, _, terminated, truncated, _ = env.step(act)
         n_fell += int(terminated.sum())
         if (i + 1) * dt < A.warmup:

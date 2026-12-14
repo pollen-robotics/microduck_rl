@@ -125,26 +125,25 @@ def test_paid_steps_need_a_real_swing(cfg):
     assert 0 < c.min_air < c.nominal_step_time and 0 < c.min_step_time < c.nominal_step_time
 
 
-def test_run2_calm_terms():
-    """Run 2: cadence set by the placement pay's nominal step, velstand's anti-bounce/anti-jerk costs with the right signs."""
-    from mjlab_microduck.tasks import microduck_footsteps_env_cfg as F
-
-    cfg = F.make_microduck_footsteps_env_cfg()
-    assert cfg.commands[F.COMMAND_NAME].nominal_step_time == F.FOOTSTEP_NOMINAL_STEP_TIME == 0.38
-    # trunk_vertical_accel_penalty returns -|a_z| (self-negating) → positive weight; torque rate returns >= 0 → negative
-    assert cfg.rewards["gentle_rise"].weight > 0
-    assert cfg.rewards["joint_torque_rate_l2"].weight < 0
-    assert cfg.rewards["footstep_placement"].weight == F.FOOTSTEP_PLACEMENT_WEIGHT
-
-
-def test_run3_cadence_and_cap():
-    """Run 3: the step credit makes the nominal cadence the argmax; the anti-bounce cost is capped."""
+def test_run4_smooth():
+    """Run 4: velstand cadence with linear credit, no anti-bounce, smoothness ramped in after the target ramp."""
     from mjlab_microduck.tasks import microduck_footsteps_env_cfg as F
 
     cfg = F.make_microduck_footsteps_env_cfg()
     c = cfg.commands[F.COMMAND_NAME]
-    assert c.credit_power == 2.0
-    # pay per second = rate x credit = (1/t) x (t/nominal)^p: rises with t up to nominal only when p > 1
-    rate = lambda t: (1 / t) * min(t / c.nominal_step_time, 1.0) ** c.credit_power  # noqa: E731
-    assert rate(0.25) < rate(0.30) < rate(c.nominal_step_time)
-    assert cfg.rewards["gentle_rise"].params["cap"] == F.GENTLE_RISE_CAP > 0
+    assert c.nominal_step_time == 0.38 and c.credit_power == 1.0
+    assert "gentle_rise" not in cfg.rewards
+    assert cfg.rewards["joint_torque_rate_l2"].weight < 0
+    assert cfg.rewards["footstep_placement"].weight == F.FOOTSTEP_PLACEMENT_WEIGHT > 0
+    ramp_end = F.FOOTSTEP_RAMP_ITERS[1]
+    for reward in ("action_rate_l2", "body_ang_vel"):
+        stages = cfg.curriculum[f"smooth_{reward}"].params["weight_stages"]
+        ws = [st["weight"] for st in stages]
+        assert all(w < 0 for w in ws) and ws == sorted(ws, reverse=True)  # cost terms, only tightening
+        assert stages[0]["step"] == 0 and cfg.rewards[reward].weight == ws[0]
+        assert all(st["step"] >= ramp_end * 24 for st in stages[1:])  # never before the skill exists
+    assert cfg.rewards["action_rate_l2"].weight == -1.0  # velstand's, at start
+    drivers = [k for k, t in cfg.curriculum.items() if t.params.get("reward_name") in ("action_rate_l2", "body_ang_vel")]
+    assert sorted(drivers) == ["smooth_action_rate_l2", "smooth_body_ang_vel"]  # one schedule per weight
+    play = F.make_microduck_footsteps_env_cfg(play=True)
+    assert play.rewards["action_rate_l2"].weight == F.SMOOTHNESS_STAGES[-1][1]
