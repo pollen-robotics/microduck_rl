@@ -150,33 +150,34 @@ GRASP_OBJECT_CFG = EntityCfg(
 #                handle 0.5 cm from its shaft end; the shaft rests ~1 cm above the floor (real ones tilt)  long
 #   object_servo box 3.4 x 2.6 x 2.0 cm (an XL330 lying on its largest face), 18 g                  long, flip 0.25
 #   object_wheel cylinder on its side, 2.4 cm across, 2.2 cm long, 15 g (roller wheel)              long, flip 0.5
-# Shares: compact 38% (25% in og_v3a until iteration 1250 cost the compact shapes 4-5 points vs og7), long 62%.
+# Shares: compact 25%, long 75%. (og_v3b raised compact to 38%: the warp sim's compact dip closed, but the CPU rehearsal
+# of the box went from 40/40 held to 19/40 with 21 falls, so v3c went back to this mix.)
 _B, _C, _S, _K = (mujoco.mjtGeom.mjGEOM_BOX, mujoco.mjtGeom.mjGEOM_CYLINDER, mujoco.mjtGeom.mjGEOM_SPHERE,
                   mujoco.mjtGeom.mjGEOM_CAPSULE)
 SCREWDRIVER_HANDLE = (0.0125, 0.045)       # radius, half-length [m]
 SCREWDRIVER_SHAFT = (0.003, 0.040)
 GRASP_OBJECTS = {
-    "object": dict(type=_B, size=OBJECT_HALF, mass=OBJECT_MASS, rest=2, lying=False, prob=0.18, long=False,
+    "object": dict(type=_B, size=OBJECT_HALF, mass=OBJECT_MASS, rest=2, lying=False, prob=0.12, long=False,
                    scale={0: (0.7, 1.3), 1: (0.7, 1.3), 2: (0.6, 1.3)}),
-    "object_cyl": dict(type=_C, size=(0.011, 0.009, 0.0), mass=0.010, rest=1, lying=False, prob=0.12, long=False,
+    "object_cyl": dict(type=_C, size=(0.011, 0.009, 0.0), mass=0.010, rest=1, lying=False, prob=0.08, long=False,
                        scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
-    "object_ball": dict(type=_S, size=(0.011, 0.0, 0.0), mass=0.008, rest=0, lying=False, prob=0.08, long=False,
+    "object_ball": dict(type=_S, size=(0.011, 0.0, 0.0), mass=0.008, rest=0, lying=False, prob=0.05, long=False,
                         scale={0: (0.7, 1.3)}),
-    "object_roll": dict(type=_C, size=(0.008, 0.022, 0.0), mass=0.018, rest=0, lying=True, prob=0.06, long=True,
+    "object_roll": dict(type=_C, size=(0.008, 0.022, 0.0), mass=0.018, rest=0, lying=True, prob=0.08, long=True,
                         flip=0.05, scale={0: (0.7, 1.3), 1: (0.6, 1.3)}),
-    "object_bar": dict(type=_B, size=(0.006, 0.030, 0.006), mass=0.010, rest=2, lying=False, prob=0.05, long=True,
+    "object_bar": dict(type=_B, size=(0.006, 0.030, 0.006), mass=0.010, rest=2, lying=False, prob=0.07, long=True,
                        flip=0.02, scale={0: (0.7, 1.4), 1: (0.6, 1.2), 2: (0.7, 1.4)}),
-    "object_pen": dict(type=_K, size=(0.005, 0.0625, 0.0), mass=0.008, rest=0, lying=True, prob=0.11, long=True,
+    "object_pen": dict(type=_K, size=(0.005, 0.0625, 0.0), mass=0.008, rest=0, lying=True, prob=0.13, long=True,
                        flip=0.02, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
-    "object_marker": dict(type=_C, size=(0.0075, 0.0625, 0.0), mass=0.014, rest=0, lying=True, prob=0.1, long=True,
+    "object_marker": dict(type=_C, size=(0.0075, 0.0625, 0.0), mass=0.014, rest=0, lying=True, prob=0.13, long=True,
                           flip=0.02, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
     "object_screwdriver": dict(type=_C, size=(SCREWDRIVER_HANDLE[0], SCREWDRIVER_HANDLE[1], 0.0), mass=0.022,
-                               rest=0, lying=True, prob=0.11, long=True, flip=0.02, scale={0: (0.8, 1.2)},
+                               rest=0, lying=True, prob=0.12, long=True, flip=0.02, scale={0: (0.8, 1.2)},
                                pos=(0.0, 0.0, -SCREWDRIVER_SHAFT[1]),
                                extra={"shaft": (_C, SCREWDRIVER_SHAFT, (0.0, 0.0, SCREWDRIVER_HANDLE[1]), 0.015)}),
-    "object_servo": dict(type=_B, size=(0.013, 0.017, 0.010), mass=0.018, rest=2, lying=False, prob=0.09, long=True,
+    "object_servo": dict(type=_B, size=(0.013, 0.017, 0.010), mass=0.018, rest=2, lying=False, prob=0.11, long=True,
                          flip=0.25, scale={0: (0.95, 1.05), 1: (0.95, 1.05), 2: (0.95, 1.05)}),
-    "object_wheel": dict(type=_C, size=(0.012, 0.011, 0.0), mass=0.015, rest=0, lying=True, prob=0.1, long=True,
+    "object_wheel": dict(type=_C, size=(0.012, 0.011, 0.0), mass=0.015, rest=0, lying=True, prob=0.11, long=True,
                          flip=0.5, scale={0: (0.8, 1.2), 1: (0.8, 1.2)}),
 }
 _OBJECT_RGBA = {"object": [0.15, 0.45, 0.95, 1.0], "object_cyl": [0.95, 0.55, 0.15, 1.0],

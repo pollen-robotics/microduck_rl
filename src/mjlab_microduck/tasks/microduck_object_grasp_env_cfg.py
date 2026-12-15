@@ -83,7 +83,7 @@ ANGLE_NEAR = math.radians(35.0)          # the runtime aims for a small angle ..
 ANGLE_NEAR_PROB = 0.75                   # ... so most episodes lie within +-ANGLE_NEAR, the rest anywhere
 ANGLE_NOISE_STD = math.radians(10.0)     # detection error on the told angle (Gaussian, clipped)
 ANGLE_NOISE_MAX = math.radians(30.0)
-COMPACT_ANGLE_PROB = 0.15                # compact shapes are told 0, or (this share) a random angle that must not matter
+COMPACT_ANGLE_PROB = 0.3                 # compact shapes are told 0, or (this share) a random angle that must not matter
 FEET_CLEAR_X = 0.045                     # [m] ahead of the trunk origin: the toes reach x = 0.035 at HOME
 # Warm start from og7 (MICRODUCK_WARM_START=1 restarts the step counter at 0): every curriculum of og7 is pinned at
 # its final stage, the stage og7 was trained under (AGENTS.md "Warm start != resume").
