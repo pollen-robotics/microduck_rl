@@ -113,6 +113,13 @@ HELD_STILL_WEIGHT = 3.0
 # Standing again after STAND_AFTER_S, object or not: 4/s against 15/s for holding, so a miss ends on its feet and
 # not trying stays the worse deal (og7, after the first robot test).
 STAND_AFTER_WEIGHT = 4.0
+# v3c: the object centred between the pads when they first close on it. Paid once per episode: weight x Gaussian
+# (std CENTRE_STD); 20 = 1.3 s of holding standing, against ~50 for a whole held episode.
+CENTRE_WEIGHT = 20.0
+CENTRE_STD = 0.008
+# v3c: the trunk starts turned relative to the feet in half of the episodes (shared hip-yaw offset, rad).
+HIP_YAW_BIAS_PROB = 0.5
+HIP_YAW_BIAS_MAX = 0.14
 STAND_AFTER_S = 2.5
 FALL_WEIGHT = -500.0                     # x dt (0.02 s) = -10 per fall (og1 dived at the object for the reach pay)
 OBJECT_PUSHED_WEIGHT = 3.0               # self-negating
@@ -216,6 +223,8 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     cfg.rewards["fall"] = RewardTermCfg(func=mdp.is_terminated, weight=FALL_WEIGHT)
     cfg.rewards["stand_after"] = RewardTermCfg(func=microduck_mdp.grasp_stand_after, weight=STAND_AFTER_WEIGHT,
                                                params={"t_after": STAND_AFTER_S, "std": 0.3})
+    cfg.rewards["grasp_centred"] = RewardTermCfg(func=microduck_mdp.grasp_centred_at_closing, weight=CENTRE_WEIGHT,
+                                                 params={"std": CENTRE_STD})
     cfg.rewards["held_still"] = RewardTermCfg(func=microduck_mdp.held_stillness_penalty, weight=HELD_STILL_WEIGHT)
     cfg.rewards["grasp_mouth_ready"] = RewardTermCfg(func=microduck_mdp.grasp_mouth_ready, weight=MOUTH_READY_WEIGHT,
                                                      params={"std": 0.05})
@@ -254,6 +263,9 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     # ── Events (run in insertion order: robot resets first, object size before its placement) ──
     cfg.events.pop("sample_mouth_payload")
     cfg.events["reset_robot_joints"].params["position_range"] = (-RESET_JOINT_NOISE, RESET_JOINT_NOISE)
+    cfg.events["reset_hip_yaw_bias"] = EventTermCfg(
+        func=microduck_mdp.reset_hip_yaw_bias, mode="reset",
+        params={"prob": HIP_YAW_BIAS_PROB, "max_bias": HIP_YAW_BIAS_MAX})
     cfg.events["reset_head_pose"] = EventTermCfg(func=microduck_mdp.reset_head_pose_uniform, mode="reset",
                                                  params={"ranges": dict(HEAD_RESET_RANGES)})
     for o, spec in GRASP_OBJECTS.items():

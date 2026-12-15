@@ -8400,6 +8400,63 @@ def grasp_stand_after(
     return (late & up & ~st["propped"]).float() * stand
 
 
+def grasp_object_lateral_offset(env: ManagerBasedRlEnv) -> torch.Tensor:
+    """(num_envs,) the active object's centre minus the grasp point, along the head's lateral axis [m] (head frame
+    x = the robot's left at HOME; the jaw only rotates about that axis, so it is the jaw's lateral axis too)."""
+    from mjlab_microduck.robot.grasp import HEAD_BODY
+
+    robot: Entity = env.scene["robot"]
+    c = _og_cache(env)
+    if "head_body_id" not in c:
+        c["head_body_id"] = robot.find_bodies([f"^{HEAD_BODY}$"])[0][0]
+    R = matrix_from_quat(robot.data.body_link_quat_w[:, c["head_body_id"]])
+    rel = _og_object_pos(env) - _og_grasp_point(env)
+    return torch.nan_to_num(torch.bmm(R.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1)[:, 0], nan=1.0)
+
+
+def grasp_centred_at_closing(env: ManagerBasedRlEnv, std: float = 0.008) -> torch.Tensor:
+    """Paid ONCE per episode, at the first step both pads touch the object: Gaussian of the object's lateral offset
+    in the beak (``grasp_object_lateral_offset``), divided by the step dt so the episode total is weight x
+    Gaussian whatever the control rate. Latched: closing again later pays nothing, so it cannot be farmed by
+    re-biting. v3c (2026-12-15): og7 / v3 closed with the object 10-18 mm left of the beak centre (sim), the far
+    left corner on the robot."""
+    st = grasp_state(env)
+    paid = _og_buffer(env, "centre_paid", 0)
+    paid[env.episode_length_buf <= 1] = 0.0
+    first = st["pinched"] & (paid < 0.5)
+    lat = grasp_object_lateral_offset(env)
+    r = first.float() * torch.exp(-(lat / std) ** 2) / env.step_dt
+    paid[first] = 1.0
+    return r
+
+
+def reset_hip_yaw_bias(
+    env: ManagerBasedRlEnv,
+    env_ids: torch.Tensor,
+    prob: float = 0.5,
+    max_bias: float = 0.14,
+    asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+):
+    """A SHARED offset, uniform in +-``max_bias`` rad, added to both hip_yaw joints in ``prob`` of the episodes:
+    the trunk starts turned relative to the feet (+0.14 = trunk ~8 deg left of the feet, what the robot does after
+    a walk). Register after ``reset_robot_joints`` (whose per-joint noise stays)."""
+    if env_ids is None or len(env_ids) == 0:
+        return
+    env_ids = env_ids.to(env.device)
+    asset: Entity = env.scene[asset_cfg.name]
+    c = _og_cache(env)
+    if "hip_yaw_ids" not in c:
+        c["hip_yaw_ids"] = asset.find_joints(["^left_hip_yaw$", "^right_hip_yaw$"], preserve_order=True)[0]
+    ids = c["hip_yaw_ids"]
+    n = len(env_ids)
+    on = (torch.rand(n, device=env.device) < prob).float()
+    bias = on * (torch.rand(n, device=env.device) * 2 - 1) * max_bias
+    pos = asset.data.joint_pos[env_ids][:, ids] + bias.unsqueeze(-1)
+    lim = asset.data.joint_pos_limits[env_ids][:, ids]
+    pos = torch.maximum(torch.minimum(pos, lim[..., 1] - 0.02), lim[..., 0] + 0.02)
+    asset.write_joint_position_to_sim(pos, joint_ids=ids, env_ids=env_ids)
+
+
 def object_push_penalty(env: ManagerBasedRlEnv, max_dist: float = 0.04, asset_name: str = "object") -> torch.Tensor:
     """-min(horizontal displacement of the object from where it lay, max_dist) / max_dist while it is on the floor.
     Self-negating (<= 0): POSITIVE weight. Prices what a frontal or sideways approach does (push the object away) and

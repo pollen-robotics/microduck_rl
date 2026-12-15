@@ -231,3 +231,36 @@ def test_v3_cfg():
     assert "object_screwdriver_shaft" in fr
     # the actor obs is untouched (65-D family layout)
     assert list(cfg.observations["actor"].terms)[-4:] == ["command", "head_command", "body_command", "mouth_command"]
+
+
+def test_v3c_centring_and_hip_yaw_bias():
+    import torch
+
+    cfg = load_env_cfg(TASK)
+    r = cfg.rewards["grasp_centred"]
+    assert r.weight > 0 and r.func is microduck_mdp.grasp_centred_at_closing and 0.004 <= r.params["std"] <= 0.012
+    # it matters next to holding: at least 1 s of the held reward, less than a whole held episode
+    assert og.HELD_STANDING_WEIGHT <= r.weight < og.HELD_STANDING_WEIGHT * og.EPISODE_LENGTH_S
+    order = list(cfg.events)
+    assert order.index("reset_robot_joints") < order.index("reset_hip_yaw_bias") < order.index("reset_object")
+    assert cfg.events["reset_hip_yaw_bias"].params["max_bias"] == pytest.approx(0.14)
+
+    # the term on a fake env: paid once, at the first pinched step, more when centred, >= 0
+    class Fake:
+        num_envs, device, step_dt, common_step_counter = 3, "cpu", 0.02, 0
+        episode_length_buf = torch.tensor([5, 5, 5])
+
+    env = Fake()
+    st = {"pinched": torch.tensor([True, True, False])}
+    lat = torch.tensor([0.0, 0.012, 0.0])
+    orig_state, orig_lat = microduck_mdp.grasp_state, microduck_mdp.grasp_object_lateral_offset
+    try:
+        microduck_mdp.grasp_state = lambda e, *a, **k: st
+        microduck_mdp.grasp_object_lateral_offset = lambda e: lat
+        r1 = microduck_mdp.grasp_centred_at_closing(env, std=0.008)
+        r2 = microduck_mdp.grasp_centred_at_closing(env, std=0.008)
+    finally:
+        microduck_mdp.grasp_state, microduck_mdp.grasp_object_lateral_offset = orig_state, orig_lat
+    assert (r1 >= 0).all() and r1[0] > r1[1] > 0 and r1[2] == 0
+    assert r1[0] * env.step_dt == pytest.approx(1.0)       # episode total = weight x Gaussian
+    assert (r2 == 0).all()                                 # latched
