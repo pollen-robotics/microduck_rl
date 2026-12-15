@@ -8496,12 +8496,23 @@ def action_target_overrun_l1(
     return torch.nan_to_num(over, nan=0.0).sum(dim=-1)
 
 
+# A diverging object can reach 1e7 m/s a few steps before its state is NaN: not caught by obs sanitizing, and one such
+# sample made the critic's running normalizer std 3e4 on the object velocity (og_v3c, between iterations 1000 and
+# 1250), after which the policy collapsed. Every critic object term is clamped to a physical range.
+_OG_POS_CLIP = 1.0      # [m]
+_OG_VEL_CLIP = 5.0      # [m/s]
+
+
+def _og_clip(x: torch.Tensor, lim: float) -> torch.Tensor:
+    return torch.nan_to_num(x, nan=0.0, posinf=lim, neginf=-lim).clamp(-lim, lim)
+
+
 def object_pos_rel_grasp_point(env: ManagerBasedRlEnv, asset_name: str = "object") -> torch.Tensor:
-    """CRITIC-ONLY: object position minus grasp point, in the robot base frame."""
+    """CRITIC-ONLY: object position minus grasp point, in the robot base frame (clamped, see _OG_POS_CLIP)."""
     robot: Entity = env.scene["robot"]
     rel = _og_object_pos(env) - _og_grasp_point(env)
     rot = matrix_from_quat(robot.data.root_link_quat_w)
-    return torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1)
+    return _og_clip(torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1), _OG_POS_CLIP)
 
 
 def grasp_object_pos_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -8509,7 +8520,7 @@ def grasp_object_pos_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
     robot: Entity = env.scene["robot"]
     rel = _og_object_pos(env) - robot.data.root_link_pos_w
     rot = matrix_from_quat(robot.data.root_link_quat_w)
-    return torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1)
+    return _og_clip(torch.bmm(rot.transpose(1, 2), rel.unsqueeze(-1)).squeeze(-1), _OG_POS_CLIP)
 
 
 def grasp_object_vel_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
@@ -8517,7 +8528,7 @@ def grasp_object_vel_in_base(env: ManagerBasedRlEnv) -> torch.Tensor:
     robot: Entity = env.scene["robot"]
     vel = _og_pick(env, [env.scene[n].data.root_link_lin_vel_w for n in _og_objects(env)])
     rot = matrix_from_quat(robot.data.root_link_quat_w)
-    return torch.bmm(rot.transpose(1, 2), vel.unsqueeze(-1)).squeeze(-1)
+    return _og_clip(torch.bmm(rot.transpose(1, 2), vel.unsqueeze(-1)).squeeze(-1), _OG_VEL_CLIP)
 
 
 def held_stillness_penalty(env: ManagerBasedRlEnv, joint_indices: list | None = None,
