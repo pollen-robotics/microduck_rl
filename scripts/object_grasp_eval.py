@@ -64,6 +64,7 @@ def main():
     p.add_argument("--shape", default=None, help="only this object (comma list ok): an entity of robot/grasp.py GRASP_OBJECTS")
     p.add_argument("--angle-override", type=float, default=None, help="tell every episode this angle [rad] (og7: 0)")
     p.add_argument("--angle-uniform", action="store_true", help="long objects at a uniform angle over the half turn")
+    p.add_argument("--no-hip-bias", action="store_true", help="v3c: start with the trunk square to the feet (as og7 / v3a / v3b were evaluated)")
     p.add_argument("--angle-noise", type=float, default=None, help="std of the error on the told angle [deg]")
     p.add_argument("--x-range", default=None, help="a,b [m]: where the object lies, instead of the stage's range")
     p.add_argument("--y-range", default=None, help="a,b [m]")
@@ -80,6 +81,8 @@ def main():
     cfg.seed = args.seed
     cfg.scene.num_envs = 1 if args.video else args.num_envs
     cfg.events.pop("push_robot", None)
+    if args.no_hip_bias:
+        cfg.events.pop("reset_hip_yaw_bias", None)
     cfg.curriculum.pop("object_range", None)
     st = og.OBJECT_RANGE_STAGES[args.stage]
     cfg.events["reset_object"].params.update(x_range=st["x_range"], y_range=st["y_range"])
