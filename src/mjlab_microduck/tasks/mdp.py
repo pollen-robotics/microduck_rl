@@ -8042,7 +8042,9 @@ def _og_object_half(env: ManagerBasedRlEnv, asset_name: str | None = None) -> to
 
 
 def _og_object_pos(env: ManagerBasedRlEnv) -> torch.Tensor:
-    return _og_pick(env, [env.scene[n].data.root_link_pos_w for n in _og_objects(env)])
+    # nan_to_num: a diverging object must not turn the rewards into NaN before the env's NaN termination resets it
+    return torch.nan_to_num(_og_pick(env, [env.scene[n].data.root_link_pos_w for n in _og_objects(env)]),
+                            nan=0.0, posinf=0.0, neginf=0.0)
 
 
 def wrap_axis_angle(a: torch.Tensor) -> torch.Tensor:

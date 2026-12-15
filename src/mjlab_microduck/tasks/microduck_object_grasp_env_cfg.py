@@ -33,7 +33,9 @@ import math
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.envs import mdp as mdp_base
 from mjlab.managers import (
+    TerminationTermCfg,
     CurriculumTermCfg,
     EventTermCfg,
     ObservationTermCfg,
@@ -81,7 +83,7 @@ ANGLE_NEAR = math.radians(35.0)          # the runtime aims for a small angle ..
 ANGLE_NEAR_PROB = 0.75                   # ... so most episodes lie within +-ANGLE_NEAR, the rest anywhere
 ANGLE_NOISE_STD = math.radians(10.0)     # detection error on the told angle (Gaussian, clipped)
 ANGLE_NOISE_MAX = math.radians(30.0)
-COMPACT_ANGLE_PROB = 0.3                 # compact shapes are told 0, or (this share) a random angle that must not matter
+COMPACT_ANGLE_PROB = 0.15                # compact shapes are told 0, or (this share) a random angle that must not matter
 FEET_CLEAR_X = 0.045                     # [m] ahead of the trunk origin: the toes reach x = 0.035 at HOME
 # Warm start from og7 (MICRODUCK_WARM_START=1 restarts the step counter at 0): every curriculum of og7 is pinned at
 # its final stage, the stage og7 was trained under (AGENTS.md "Warm start != resume").
@@ -241,6 +243,13 @@ def make_microduck_object_grasp_env_cfg(play: bool = False, rough: bool = False)
     critic["object_size"] = ObservationTermCfg(func=microduck_mdp.object_size_obs)
     critic["grasp_contacts"] = ObservationTermCfg(func=microduck_mdp.grasp_contacts_obs)
     critic["object_axis"] = ObservationTermCfg(func=microduck_mdp.object_axis_obs)   # v3: LAST (seed appends it)
+
+    # ── NaN guard: a diverging OBJECT (not covered by the robot-only nan_state) put NaN in the critic obs and killed
+    # og_v3a at iteration 1388. Sanitize both obs groups (that step's NaN become 0) and reset any env whose physics
+    # state (all bodies) holds NaN/Inf.
+    for grp in ("actor", "critic"):
+        cfg.observations[grp].nan_policy = "sanitize"
+    cfg.terminations["physics_nan"] = TerminationTermCfg(func=mdp_base.nan_detection, time_out=False)
 
     # ── Events (run in insertion order: robot resets first, object size before its placement) ──
     cfg.events.pop("sample_mouth_payload")
