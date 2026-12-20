@@ -43,6 +43,8 @@ uv run publish --onnx output.onnx --repo <user>/microduck-<name> --kind episodic
 
 # drive the exported policy in CPU MuJoCo with the keyboard
 uv run scripts/infer_policy.py --walking output.onnx
+# macOS: MuJoCo's viewer must run under mjpython (ships with mujoco, already in the venv)
+uv run mjpython scripts/infer_policy.py --walking output.onnx
 ```
 
 Resume from a checkpoint:
@@ -90,10 +92,14 @@ uv run scripts/infer_policy.py --walking walk.onnx --standing stand.onnx \
 
 Keyboard-driven (velocity commands, `G` ground pick, `Y` sit/stand, `R` roulade,
 `K`/`L` kicks); `--debug`, `--save-csv`, `--record` support sim2real comparisons.
-The servos are simulated with the same BAM M6 XL330 model the policies are
+The servos are simulated with the same BAM M6 models the policies are
 trained against (voltage control + load-dependent friction, via
-`bam.mujoco.MujocoController`); `--vin` / `--vin-drop-gain` / `--kp-fw` pin the
-training DR ranges to one value, `--no-bam` falls back to the XML PD actuators.
+`bam.mujoco.MujocoController`), per joint as in training (see
+[Actuator model](#actuator-model)), and with training's command delay (position
+targets reach the servo model 3–6 physics steps, 15–30 ms, late; policies trained
+with it stand still without it — `--no-bam-delay` turns it off). `--vin` /
+`--vin-drop-gain` / `--kp-fw` pin the training DR ranges to one value, `--no-bam`
+falls back to the XML PD actuators.
 
 ### Backlash variants
 
@@ -116,6 +122,31 @@ the Dynamixel XL330 (voltage control law, back-EMF, Coulomb/Stribeck/load-depend
 friction), with per-env domain randomization on battery voltage, voltage sag
 under load, command delay, and friction magnitude
 (`FrictionDRBamActuator` in `src/mjlab_microduck/actuator/`).
+
+The robot mixes two servo variants, each with its own BAM model:
+
+| joints | servo | BAM motor |
+|---|---|---|
+| left/right `hip_pitch`, left/right `knee`, `neck_pitch` | XL330-M288-T **metal gears**, ROBOTIS V4 firmware | `xl330m288t-MG` m6, includes the **1 A supply current limit** the firmware enforces in position control (duck-control `CURRENT_LIMIT_MA`) |
+| all others | XL330-M288-T plastic gears | `xl330` m6, no current limit |
+
+The split is `METAL_GEAR_JOINTS_EXPR` / `per_joint_motors` in
+`robot/microduck_constants.py`. Both variants stay **one** BAM actuator group with
+per-joint parameters (`src/mjlab_microduck/bam_servos.py`): a BAM actuator owns the
+battery (per-env voltage, sag from the sum of its joints' torques), so two groups
+would give the joints two uncorrelated batteries each seeing only part of the load.
+Metal gears are the default: the production robots have them on those 5 joints,
+and metal-gear policies also run on all-plastic robots. To train with plastic gears
+on every joint (the previous setup), prefix the command:
+
+```bash
+MICRODUCK_PLASTIC_GEARS=1 uv run train <TASK_ID> ...   # also forwarded with --hf-jobs
+uv run scripts/infer_policy.py --plastic-gears ...      # matching CPU rehearsal
+```
+
+The metal-gear model comes from BAM branch `xl330m288t-mg-rl` (pinned in
+`pyproject.toml`); its identification is documented in BAM
+(`docs/identification/current_limit.rst` on branch `xl330m288t-mg`).
 
 At this scale — tiny servos driving a ~800 g biped — actuator fidelity is most
 of the sim2real gap, which is why the actuator is modeled down to its voltage
@@ -207,6 +238,13 @@ uv run publish --onnx output.onnx --repo <user>/microduck-my-walk --kind perpetu
 # Ship a rollout video too: uploaded as replay.mp4, which the Hub's replay widget plays
 uv run publish --onnx output.onnx --repo <user>/microduck-bow --kind episodic --duration-s 4.0 \
     --video media/bow.mp4
+# Ship a rollout video too: uploaded as replay.mp4, which the Hub's replay widget plays.
+# scripts/render_policy.py renders headless with scripted commands (velstand, kick-right,
+# kick-left; Linux needs MUJOCO_GL=egl); for another task, `uv run play <task> --video ...`
+# records the viewer run into <run>/videos/play/.
+MUJOCO_GL=egl uv run scripts/render_policy.py kick-right output.onnx media/kick.mp4
+uv run publish --onnx output.onnx --repo <user>/microduck-kick --kind episodic --duration-s 0.5 \
+    --video media/kick.mp4
 
 # A remix (warm-started / fine-tuned from someone's published policy): name the parent so the
 # model card sets `base_model` and the Hub links the two

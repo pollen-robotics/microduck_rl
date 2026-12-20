@@ -153,7 +153,7 @@ def make_microduck_velocity_swizzle_env_cfg(play: bool = False) -> ManagerBasedR
             }
     # Scope asset_cfg to LEG joints only (excludes neck, head, passive wheels)
     cfg.rewards["pose"].params["asset_cfg"] = SceneEntityCfg(
-        "robot", joint_names=(r"^(?!passive_|.*neck.*|.*head.*).*",)
+        "robot", joint_names=(r"^(?!passive_|.*neck.*|.*head.*|mouth$).*",)  # legs only (mouth: its own tracking reward)
     )
 
     # head_pose_tracking ramps 0 -> 4.0, staying 0 until ~1500 it. (swizzle solid),

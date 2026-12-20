@@ -45,6 +45,7 @@ from .microduck_ground_pick_env_cfg import (
 from .microduck_ball_kick_env_cfg import (
     make_microduck_ball_kick_env_cfg,
     MicroduckBallKickRlCfg,
+    MicroduckBallKickLeftRlCfg,
 )
 from .microduck_sitstand_env_cfg import (
     make_microduck_sitstand_env_cfg,
@@ -164,6 +165,16 @@ register_mjlab_task(
     env_cfg=make_microduck_ball_kick_env_cfg(),
     play_env_cfg=make_microduck_ball_kick_env_cfg(play=True),
     rl_cfg=MicroduckBallKickRlCfg,
+    runner_cls=MicroduckOnPolicyRunner,
+)
+
+# Same with the LEFT foot (separate run / experiment ball_kick_left). The right task
+# follows the module-level KICK_FOOT flag (default "right").
+register_mjlab_task(
+    task_id="Mjlab-BallKickLeft-Flat-MicroDuck",
+    env_cfg=make_microduck_ball_kick_env_cfg(kick_foot="left"),
+    play_env_cfg=make_microduck_ball_kick_env_cfg(play=True, kick_foot="left"),
+    rl_cfg=MicroduckBallKickLeftRlCfg,
     runner_cls=MicroduckOnPolicyRunner,
 )
 

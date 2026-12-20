@@ -1,14 +1,13 @@
 {
     "configuration": "default",
-    "documentId": "804927696f06d877f3f1803e",
-    "documentMicroversion": "f694115e325b201fc7eee9eb",
-    "documentVersion": "f839e201fb05eeec735c386e",
-    "elementId": "a48e2e3940da29620aa227db",
+    "documentId": "86f2dc8d77b57924ff832829",
+    "documentMicroversion": "fb1ba90b942e84509b2ebbcd",
+    "elementId": "7716a7f03103fdaf299028a7",
     "fullConfiguration": "default",
-    "id": "MlRvMQE63m7hFBxbA",
+    "id": "MPnzl/txW/q+uQAqE",
     "isStandardContent": false,
-    "name": "roller_blade <1>",
-    "partId": "RbHD",
+    "name": "Roller_blade <2>",
+    "partId": "RRND",
     "suppressed": false,
     "type": "Part"
 }

@@ -181,3 +181,17 @@ def test_head_jerk_resample_stays_in_ranges_and_zero_prob_noop():
     assert (head == 0).all()
     microduck_mdp.seated_head_command_jerk(env, torch.arange(64), prob=1.0, flip_frac=0.0)
     assert (head.abs() <= 1.0).all() and (head != 0).any()
+
+
+def test_head_yaw_reaches_its_full_range_and_leaves_the_limit_penalty():
+    import pytest
+    import re
+    from mjlab.tasks.registry import load_env_cfg
+    from mjlab_microduck import layout
+    cfg = load_env_cfg("Mjlab-SitStand-Flat-MicroDuck")
+    stages = cfg.curriculum["head_pose_range"].params["range_stages"]
+    assert stages[-1]["ranges"][2] == pytest.approx((-2.96, 2.96))
+    assert stages[-1]["step"] > 2250 * 24   # widened after the deployed policy's resume point
+    pat = cfg.rewards["dof_pos_limits"].params["asset_cfg"].joint_names[0]
+    assert not re.match(pat, "head_yaw") and not re.match(pat, "passive_head_yaw_backlash")
+    assert all(re.match(pat, n) for n in layout.JOINT_NAMES if n != "head_yaw")

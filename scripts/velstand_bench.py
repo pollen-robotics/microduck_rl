@@ -12,6 +12,11 @@ Usage:
 
 Policies are run through a batched torch replica of the exported graph (the normalizer is baked in),
 so this measures exactly what ships. Numbers are means over the envs that stayed upright unless noted.
+
+Mouth (2026-12): the env is the 65-D mouth layout. A legacy 61 -> 14 ONNX is run the way the daemon
+runs it: fed the observation without the mouth columns, its 14 actions expanded with mouth action 0
+(HOME). The mouth command is HOME (0) by default for every policy; `--mouth random` keeps the
+training's random mouth commands (0.1-2 s resampling) to see what a moving mouth costs.
 """
 
 import argparse
@@ -24,6 +29,7 @@ import torch
 from onnx import numpy_helper
 
 import mjlab_microduck.tasks  # noqa: F401  (registers tasks)
+from mjlab_microduck import layout
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab_microduck.robot.microduck_constants import MICRODUCK_ALLCOLLISIONS_BACKLASH_ROBOT_CFG
 from mjlab_microduck.tasks import mdp as m
@@ -38,6 +44,10 @@ class OnnxMLP(torch.nn.Module):
         super().__init__()
         g = onnx.load(path).graph
         init = {i.name: torch.as_tensor(numpy_helper.to_array(i).copy(), device=device) for i in g.initializer}
+        self.in_dim = g.input[0].type.tensor_type.shape.dim[-1].dim_value
+        self.legacy = self.in_dim == layout.LEGACY_OBS_LEN
+        self.legacy_idx = torch.as_tensor(layout.legacy_obs_index(), device=device)
+        self.legacy_act = torch.as_tensor(layout.legacy_action_index(), device=device)
         self.ops = []
         for n in g.node:
             attrs = {a.name: onnx.helper.get_attribute_value(a) for a in n.attribute}
@@ -45,6 +55,14 @@ class OnnxMLP(torch.nn.Module):
 
     @torch.no_grad()
     def forward(self, x):
+        if self.legacy and x.shape[-1] == layout.OBS_LEN:
+            a = self._forward(x[:, self.legacy_idx])
+            out = torch.zeros(x.shape[0], layout.ACTION_LEN, device=x.device, dtype=a.dtype)
+            out[:, self.legacy_act] = a  # mouth action 0 = HOME, as the daemon holds it
+            return out
+        return self._forward(x)
+
+    def _forward(self, x):
         for op, ins, at in self.ops:
             if op == "Sub":
                 x = x - ins[1]
@@ -60,7 +78,7 @@ class OnnxMLP(torch.nn.Module):
         return x
 
 
-def build_env(num_envs, device, seed):
+def build_env(num_envs, device, seed, mouth="home", render_mode=None, viewer=None):
     cfg = make_microduck_velstand_env_cfg(play=False, rough=False)
     cfg = make_backlash_variant(cfg, MICRODUCK_ALLCOLLISIONS_BACKLASH_ROBOT_CFG)
     cfg.scene.num_envs = num_envs
@@ -75,9 +93,13 @@ def build_env(num_envs, device, seed):
     for k in [k for k, c in cfg.curriculum.items() if (c.params or {}).get("event_name") in ("push_robot", "topple_push")]:
         cfg.curriculum.pop(k)
     cfg.events["random_prone_init"].params.update(prone_prob=0.0, crouch_prob=0.0)
-    for c in cfg.commands.values():
+    for name, c in cfg.commands.items():
+        if name == "mouth" and mouth == "random":
+            continue  # training's resampling: a moving mouth
         c.resampling_time_range = (1e6, 1e6)
-    env = ManagerBasedRlEnv(cfg=cfg, device=device)
+    for k, v in (viewer or {}).items():  # offscreen camera (scripts/render_policy.py)
+        setattr(cfg.viewer, k, v)
+    env = ManagerBasedRlEnv(cfg=cfg, device=device, render_mode=render_mode)
     env.common_step_counter = 10**9  # every remaining (DR-range) curriculum at its final stage
     return env
 
@@ -90,6 +112,8 @@ class Bench:
         self.twist = self.cm.get_term("twist")
         self.head = self.cm.get_term("head_pose")
         self.body = self.cm.get_term("body_pose")
+        self.mouth = self.cm.get_term("mouth") if "mouth" in self.cm.active_terms else None
+        self.mouth_mode = "home"
         self.N, self.dt, self.dev = env.num_envs, env.step_dt, env.device
 
     def set_commands(self, twist, body):
@@ -103,6 +127,8 @@ class Bench:
         self.head._command[:] = 0.0
         self.body._raw[:] = body
         self.body._gate()
+        if self.mouth is not None and self.mouth_mode == "home":
+            self.mouth._command[:] = 0.0
 
     def refresh_obs(self):
         e = self.env
@@ -280,13 +306,15 @@ def main():
     ap.add_argument("--envs-per-group", type=int, default=32)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--mouth", choices=("home", "random"), default="home")
     args = ap.parse_args()
     only = set(args.only.split(","))
     k = args.envs_per_group
     n_env = max(22 * k if "probe" in only else 0, len(RISE_FAMILIES) * k if "rise" in only else 0, 3 * k if "push" in only else 0)
     torch.manual_seed(args.seed)
-    env = build_env(n_env, args.device, args.seed)
+    env = build_env(n_env, args.device, args.seed, args.mouth)
     bench = Bench(env)
+    bench.mouth_mode = args.mouth
     names = [os.path.splitext(os.path.basename(p))[0] for p in args.onnx]
     res = {"probe": {}, "rise": {}, "push": {}}
     for p, name in zip(args.onnx, names):

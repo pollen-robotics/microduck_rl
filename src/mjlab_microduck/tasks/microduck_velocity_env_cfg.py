@@ -47,6 +47,7 @@ ENABLE_BASE_ORIENTATION_RANDOMIZATION = False  # Randomize initial tilt to force
 # samples small ranges + tiny reward weight so input neurons stay alive but
 # tracking isn't the priority (standup env raises the weight).
 HEAD_POSE_CMD_RESAMPLE_S = (2.0, 5.0)
+HEAD_YAW_CMD_MAX = 2.96  # rad (170°): final head_yaw command cap = the joint's full range (±2.967)
 BODY_POSE_CMD_RESAMPLE_S = (2.0, 5.0)
 
 # Observation configuration
@@ -56,19 +57,21 @@ USE_PROJECTED_GRAVITY = True  # If True, use projected gravity instead of raw ac
 # Conservative ranges proven to be stable - can increase gradually if needed
 COM_RANDOMIZATION_RANGE = 0.003  # ±3mm initial, ramped to ±8mm via curriculum
 # Head CoM randomization: applied per-episode to every body of the head assembly
-# (neck → neck_pitch → yaw_roll_motion → head-roll body). Same non-accumulating
-# mechanism as the trunk CoM randomization above. The head-roll body is named
-# bottom_head_shell in the walk model and jaw_soft in the 2026-07 roller model,
-# hence the alternation. NOTE: bearing_roll is NOT a head body — in both models
-# it is the right-hip-yaw link (child of trunk_base); it has always been listed
-# here by mistake and is kept only to preserve existing DR behavior.
+# (cable_guide → neck_pitch → yaw_bearing_surface → bottom_head_shell → jaw). Same
+# non-accumulating mechanism as the trunk CoM randomization above. 2026-12 model
+# names (2026-09 name in brackets): cable_guide [neck], yaw_bearing_surface
+# [yaw_roll_motion], bottom_head_shell [jaw_soft], jaw (new body: the mouth, was
+# merged into jaw_soft), yaw2roll_2 [bearing_roll]. NOTE: yaw2roll_2 is NOT a head
+# body — it is the right-hip-yaw link (child of trunk_base); it has always been
+# listed here by mistake (as bearing_roll) and is kept only to preserve the DR.
 HEAD_COM_RANDOMIZATION_RANGE = 0.003  # ±3mm initial, ramped via curriculum
 HEAD_BODY_NAMES = (
-    "neck",
+    "cable_guide",
     "neck_pitch",
-    "yaw_roll_motion",
-    "(bottom_head_shell|jaw_soft)",
-    "bearing_roll",
+    "yaw_bearing_surface",
+    "bottom_head_shell",
+    "jaw",
+    "yaw2roll_2",
 )
 MASS_INERTIA_RANDOMIZATION_RANGE = (0.95, 1.05)  # ±5% applied to BOTH mass and inertia together.
 KP_RANDOMIZATION_RANGE = (0.85, 1.15)  # ±15%
@@ -283,10 +286,16 @@ def make_microduck_velocity_env_cfg(
     # policy converges to "ignore the command" because pose reward dominates
     # once head_pose_tracking's gradient dies at large commands.
     cfg.rewards["pose"].params["asset_cfg"] = SceneEntityCfg(
-        "robot", joint_names=(r"^(?!passive_|.*neck.*|.*head.*).*",)
+        "robot", joint_names=(r"^(?!passive_|.*neck.*|.*head.*|mouth$).*",)  # legs only (mouth: its own tracking reward)
     )
     cfg.rewards["pose"].params["walking_threshold"] = 0.01
     cfg.rewards["pose"].weight = 1.0
+    # head_yaw turns ±170° and is commanded over that whole range (HEAD_YAW_CMD_MAX): keep it
+    # out of the soft joint-limit penalty, which starts at 0.9 × range (153°). Every other
+    # servo keeps it; passive_* (wheels, backlash hinges) were never meant to be in it.
+    cfg.rewards["dof_pos_limits"].params["asset_cfg"] = SceneEntityCfg(
+        "robot", joint_names=(r"^(?!passive_|head_yaw$).*",)
+    )
 
     # Body-specific reward configurations
     cfg.rewards["upright"].params["asset_cfg"].body_names = ("trunk_base",)
@@ -660,7 +669,7 @@ def make_microduck_velocity_env_cfg(
     # Per-joint final caps reflect each joint's mechanically reachable delta
     # from HOME (XML limits minus HOME offset, with ~10% safety margin):
     #   neck_pitch / head_pitch: ±1.10 rad (limit ±π/2 with HOME=±20°)
-    #   head_yaw                : ±1.40 rad (limit ±π/2 with HOME=0)
+    #   head_yaw                : ±2.96 rad = ±170°, the full joint range (was ±1.40 on a wrong ±π/2 assumption)
     #   head_roll               : ±0.31 rad (limit ±20°)
     # Initial ranges are small non-zero so input neurons stay alive from step 0.
     cfg.commands["head_pose"] = microduck_mdp.UniformPoseCommandCfg(
@@ -699,6 +708,9 @@ def make_microduck_velocity_env_cfg(
             func=mdp.generated_commands,
             params={"command_name": "body_pose"},
         )
+
+    # Mouth command: obs slot LAST in the command block (65-D layout, layout.py) + tracking reward.
+    microduck_mdp.add_mouth_command(cfg)
 
     # === Pose tracking rewards ===
     # head_pose: primary objective in vel env — the whole point of the rewrite.
@@ -812,7 +824,13 @@ def make_microduck_velocity_env_cfg(
     # Head pose command range curriculum — per-joint, scaled to each joint's
     # reachable delta from HOME (with ~10% margin from XML limits). Same 5-stage
     # shape as before (5% → 15% → 35% → 65% → 100% of each joint's final cap).
-    # neck/head pitch final ±1.10 rad, head_yaw ±1.40, head_roll ±0.31.
+    # neck/head pitch final ±1.10 rad, head_yaw ±2.96 (170°), head_roll ±0.31.
+    # head_yaw: the joint turns ±170° (±2.97 rad) in every model; the cap was ±1.40
+    # (80°) on the false belief that it stopped at ±π/2, and past ~90° the robot
+    # walked BACKWARD (VS-1 on the robot, 2026-12): out-of-distribution commands.
+    # Earlier stages keep their values; only the final cap moves. head_yaw is also left
+    # out of dof_pos_limits (below): its soft limit (0.9 × range = 153°) would tax the
+    # very commands this range asks for.
     cfg.curriculum["head_pose_range"] = CurriculumTermCfg(
         func=microduck_mdp.pose_command_range_curriculum,
         params={
@@ -823,7 +841,7 @@ def make_microduck_velocity_env_cfg(
                 {"step": 500 * 24,  "ranges": ((-0.17, 0.17),  (-0.17, 0.17),  (-0.21, 0.21),  (-0.047, 0.047))},
                 {"step": 1000 * 24, "ranges": ((-0.39, 0.39),  (-0.39, 0.39),  (-0.49, 0.49),  (-0.11, 0.11))},
                 {"step": 1500 * 24, "ranges": ((-0.72, 0.72),  (-0.72, 0.72),  (-0.91, 0.91),  (-0.20, 0.20))},
-                {"step": 2000 * 24, "ranges": ((-1.10, 1.10),  (-1.10, 1.10),  (-1.40, 1.40),  (-0.31, 0.31))},
+                {"step": 2000 * 24, "ranges": ((-1.10, 1.10),  (-1.10, 1.10),  (-HEAD_YAW_CMD_MAX, HEAD_YAW_CMD_MAX),  (-0.31, 0.31))},
             ],
         },
     )

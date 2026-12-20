@@ -26,7 +26,6 @@ from mjlab.tasks.registry import list_tasks, load_env_cfg, load_rl_cfg, load_run
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from mjlab.utils.os import get_checkpoint_path, get_wandb_checkpoint_path
 from mjlab.utils.torch import configure_torch_backends
-from mjlab.utils.wrappers import VideoRecorder
 from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
 
 
@@ -41,12 +40,11 @@ class ExportConfig:
     motion_file: str | None = None
     num_envs: int | None = None
     device: str | None = None
-    video: bool = False
-    video_length: int = 200
-    video_height: int | None = None
-    video_width: int | None = None
     camera: int | str | None = None
     viewer: Literal["auto", "native", "viser"] = "auto"
+    # Who writes the mouth servo on the robot (ONNX metadata `mouth`, see `layout.MOUTH_OWNERS`).
+    # "robot" unless this policy was trained and checked to drive the beak itself.
+    mouth: Literal["robot", "policy"] = "robot"
 
     # Internal flag used by demo script.
     _demo_mode: tyro.conf.Suppress[bool] = False
@@ -62,14 +60,21 @@ class ExportResult:
     checkpoint_iteration: int | None
 
 
-def _provenance_metadata(task_id: str, checkpoint_path: Path | None) -> dict[str, str]:
+def _provenance_metadata(task_id: str, checkpoint_path: Path | None, mouth: str = "robot") -> dict[str, str]:
     """Task, checkpoint iteration + sha256 (= a training bundle's `checkpoint_sha256`) and the exporting
-    checkout's commit, as ONNX metadata (strings). The TRAINING commit lives in the bundle."""
+    checkout's commit, as ONNX metadata (strings). The TRAINING commit lives in the bundle. Also the
+    layout's name and who owns the mouth, which the daemon reads at load."""
     import hashlib
 
     from mjlab_microduck.publish.manifest import git_provenance
 
-    out = {"task_id": task_id}
+    from mjlab_microduck import layout
+
+    if mouth not in layout.MOUTH_OWNERS:
+        raise ValueError(f"mouth owner {mouth!r} is not one of {layout.MOUTH_OWNERS}")
+    # The observation layout's name: the daemon checks it against the network's shape. And who
+    # writes the mouth servo, written even when it is the default so the file says it.
+    out = {"task_id": task_id, "layout": layout.LAYOUT_NAME, layout.MOUTH_OWNER_KEY: mouth}
     if checkpoint_path is not None:
         out["checkpoint"] = str(_iteration_of(checkpoint_path))
         out["checkpoint_sha256"] = hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest()
@@ -219,28 +224,9 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
 
     if cfg.num_envs is not None:
         env_cfg.scene.num_envs = cfg.num_envs
-    if cfg.video_height is not None:
-        env_cfg.viewer.height = cfg.video_height
-    if cfg.video_width is not None:
-        env_cfg.viewer.width = cfg.video_width
-
-    render_mode = "rgb_array" if (TRAINED_MODE and cfg.video) else None
-    if cfg.video and DUMMY_MODE:
-        print(
-            "[WARN] Video recording with dummy agents is disabled (no checkpoint/log_dir)."
-        )
-    env = ManagerBasedRlEnv(cfg=env_cfg, device=device, render_mode=render_mode)
-
-    if TRAINED_MODE and cfg.video:
-        print("[INFO] Recording videos during play")
-        assert log_dir is not None  # log_dir is set in TRAINED_MODE block
-        env = VideoRecorder(
-            env,
-            video_folder=log_dir / "videos" / "play",
-            step_trigger=lambda step: step == 0,
-            video_length=cfg.video_length,
-            disable_logger=True,
-        )
+    # No rendering: export never steps the env (a `--video` flag copied from `play` recorded
+    # nothing). For a video use scripts/render_policy.py.
+    env = ManagerBasedRlEnv(cfg=env_cfg, device=device)
 
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     if DUMMY_MODE:
@@ -284,7 +270,7 @@ def run_export(task_id: str, cfg: ExportConfig) -> ExportResult:
     # Provenance travels WITH the file: before 2026-10 `run_path` was `checkpoint_file`, i.e. "None"
     # for every wandb export, and deployed policies had to be traced by weight matching.
     metadata = get_base_metadata(runner.env.unwrapped, run_path=str(cfg.wandb_run_path or cfg.checkpoint_file))
-    metadata.update(_provenance_metadata(task_id, resume_path))
+    metadata.update(_provenance_metadata(task_id, resume_path, cfg.mouth))
     attach_metadata_to_onnx(onnx_path, metadata)
 
     print(f"Written {onnx_path}")

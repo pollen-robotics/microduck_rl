@@ -308,6 +308,21 @@ ENABLE_EXPERT_BC = True
 EXPERT_BC_COEF = 1.0
 EXPERT_BC_GATE_TILT_DEG = 35.0
 
+# Stand teacher on the 2026-12 model. alpha_stand (69u48n8l@9750, the default teacher)
+# was trained on the old, 11 % lighter model; on the new one it gets up WORSE than the
+# baseline student it teaches (velstand_bench, 128 envs: random-joint face-up / side
+# 80 / 83 % vs 89 / 91 %, HOME face-up / side 92 / 88 % vs 100 / 100 %, p90 get-up 4.0 s
+# vs 1.4 s), and every fine-tune (VS-1 with the mouth, VS-2 without) drifted toward it:
+# -8-12 points of get-up. The baseline itself (velstand_metalgears_2999 = j3tf601c@2999,
+# robot-tested) teaches the fallen frames instead; it is a legacy 61->14 policy, extended
+# on load like any teacher. The walk anchor is unchanged.
+ENABLE_BASELINE_STAND_TEACHER = True
+STAND_TEACHER_WANDB = "pollen-robotics/mjlab_microduck/j3tf601c"
+STAND_TEACHER_CHECKPOINT = "model_2999.pt"
+# Both teachers saw head-yaw commands up to the old cap (1.40 rad); beyond it their labels
+# are out of distribution (the head-yaw range is now ±2.96), so those frames go to PPO.
+TEACHER_MAX_HEAD_YAW = 1.40
+
 # Body control (2026-10, branch improve_velstand2). The deployed velstand ignores
 # body commands entirely (measured: 0 mm / 0° response — the inherited velocity
 # recipe keeps body_pose at weight 0 with ±5 mm/±0.05 alive ranges, and the walk
@@ -443,16 +458,29 @@ YAW_REMAP_TURN_IN_PLACE_MIN_FRAC = 0.2   # velocity recipe: 0.4 (in-place |wz| <
 ENABLE_JOINT_MASKED_TEACHER = False  # v8 only; OFF = Hub v7/v9 recipe
 TEACHER_MASK_TILT_DEG = 75.0
 # Flat 61D actor obs: ang_vel 0:3, gravity 3:6, joint_pos 6:20, joint_vel 20:34, last action 34:48.
-TEACHER_MASK_COLS = tuple(range(6, 48))
+from mjlab_microduck import layout as _layout  # noqa: E402
+
+TEACHER_MASK_COLS = tuple(range(*_layout.JOINT_BLOCKS))  # joint pos/vel/last action (6:51 with the mouth)
 ENABLE_WIDE_SPAWNS = False  # v8 only; OFF = Hub v7/v9 recipe
 WIDE_JOINT_RANDOM_PROB = 0.5    # share of the prone slice with random servo joints
 WIDE_JOINT_RANGE_FRAC = 0.9
 WIDE_SO3_PROB = 0.25            # share of the prone slice at a uniformly random orientation (always random joints)
 WIDE_SIT_PROB = 0.05            # exclusive sitting slice (of all resets)
-SIT_JOINT_OVERRIDES = {         # sitstand's stable SIT keyframe (servo indices)
-    1: 0.0, 2: -0.4079, 3: 1.35, 4: 0.0,
-    10: 0.0, 11: 0.4079, 12: -1.35, 13: 0.0,
+_J = _layout.JOINT_NAMES.index
+SIT_JOINT_OVERRIDES = {         # sitstand's stable SIT keyframe (servo indices, by name: the mouth shifted the right leg)
+    _J("left_hip_roll"): 0.0, _J("left_hip_pitch"): -0.4079, _J("left_knee"): 1.35, _J("left_ankle"): 0.0,
+    _J("right_hip_roll"): 0.0, _J("right_hip_pitch"): 0.4079, _J("right_knee"): -1.35, _J("right_ankle"): 0.0,
 }
+
+# Random-joint fallen spawns (2026-12, run VS-4). Training only spawned fallen robots
+# with HOME joints; the get-up from random joint positions (what a real fall leaves)
+# was generalization, and every fine-tune on the new model lost 8-12 points of it
+# (velstand_bench: 78-85 % vs the baseline's 91-93 %), whatever the teacher (VS-3).
+# Half of the prone slice now starts with every servo joint uniform over 90 % of its
+# range. Only this piece of ENABLE_WIDE_SPAWNS (no random orientation, no sitting slice).
+ENABLE_RANDOM_JOINT_SPAWNS = True
+RANDOM_JOINT_SPAWN_PROB = 0.5
+RANDOM_JOINT_SPAWN_RANGE_FRAC = 0.9
 
 # Run-1 fix (1): smoothness taxes scaled down while fallen so get-up attempts
 # are affordable; full weight while upright (the walk's smoothness is untouched).
@@ -849,6 +877,10 @@ def make_microduck_velstand_env_cfg(play: bool = False, rough: bool = False) -> 
                     "sitting_z_max": 0.09,
                 },
             } if ENABLE_WIDE_SPAWNS else {}),
+            **({
+                "joint_random_prob": RANDOM_JOINT_SPAWN_PROB,
+                "joint_range_frac": RANDOM_JOINT_SPAWN_RANGE_FRAC,
+            } if ENABLE_RANDOM_JOINT_SPAWNS and not ENABLE_WIDE_SPAWNS else {}),
         },
     )
 
@@ -993,10 +1025,13 @@ MicroduckVelStandRlCfg = RslRlOnPolicyRunnerCfg(
         symmetry_cfg=None,
         bc_cfg={
             **default_bc_cfg(), "coef": EXPERT_BC_COEF, "gate_tilt_deg": EXPERT_BC_GATE_TILT_DEG,
-            **({"body_slice": (55, 61)} if ENABLE_BODY_CONTROL else {}),
+            **({"body_slice": _layout.OBS["body_pose"]} if ENABLE_BODY_CONTROL else {}),
             **({"unanchor_turn_in_place": True} if ENABLE_YAW_FIX else {}),
             **({"anchor_yaw_remap": ANCHOR_YAW_REMAP} if ENABLE_ANCHOR_YAW_REMAP else {}),
             **({"expert_mask_cols": TEACHER_MASK_COLS, "expert_mask_tilt_deg": TEACHER_MASK_TILT_DEG} if ENABLE_JOINT_MASKED_TEACHER else {}),
+            **({"wandb_run_path": STAND_TEACHER_WANDB, "checkpoint_name": STAND_TEACHER_CHECKPOINT,
+                "hf_checkpoint": None, "checkpoint_path": None} if ENABLE_BASELINE_STAND_TEACHER else {}),
+            "max_teacher_head_yaw": TEACHER_MAX_HEAD_YAW,
         } if ENABLE_EXPERT_BC else None,
     ),
     wandb_project="mjlab_microduck",

@@ -64,7 +64,9 @@ def get_walk_rollers_spec() -> mujoco.MjSpec:
     return mujoco.MjSpec.from_file(str(MICRODUCK_GROUNDCONTACT_ROLLERS_XML))
 
 
-SERVO_MESH_NAME = "xl330"
+# XL330 housing meshes: "xl330" up to the 2026-09 export; the 2026-12 final
+# export names them by gear type, "xl330_pg" (plastic) / "xl330_mg" (metal).
+SERVO_MESH_NAMES = ("xl330", "xl330_pg", "xl330_mg")
 SERVO_GEOM_SUFFIX = "_servo_collision"
 
 
@@ -80,7 +82,7 @@ def name_servo_collision_geoms(spec: mujoco.MjSpec) -> mujoco.MjSpec:
     """
     counts: dict[str, int] = {}
     for geom in spec.geoms:
-        if geom.meshname != SERVO_MESH_NAME or (geom.contype == 0 and geom.conaffinity == 0):
+        if geom.meshname not in SERVO_MESH_NAMES or (geom.contype == 0 and geom.conaffinity == 0):
             continue
         body = geom.parent.name
         k = counts.get(body, 0)
@@ -135,6 +137,10 @@ HOME_FRAME = EntityCfg.InitialStateCfg(
         r".*head_pitch.*": 0.3491,
         r".*head_yaw.*": 0.0,
         r".*head_roll.*": 0.0,
+        # Mouth (a policy joint since 2026-12): HOME = 0, the daemon's default
+        # (duck-control DEFAULT_POSITION). Anchored: passive_mouth_backlash must
+        # not match (BACKLASH_HOME_FRAME pins backlash joints first anyway).
+        r"^mouth$": 0.0,
     },
     joint_vel={".*": 0.0},
 )
@@ -160,9 +166,28 @@ FULL_COLLISION = CollisionCfg(
 #   - vin_drop_gain_range: load-dependent voltage sag V_drop = gain * sum(|tau|)
 #   - vin_min: hard floor on the effective voltage after sag
 # kp_fw kept at 200 (microduck's preserved firmware stiffness; microban uses 125).
+# Metal-gear XL330-M288-T on the most loaded joints (knees, hip pitches, neck
+# pitch), plastic-gear XL330 elsewhere. The metal-gear model includes the 1 A
+# supply current limit that ROBOTIS's V4 firmware enforces in position control
+# (duck-control CURRENT_LIMIT_MA); the plastic-gear servos are modelled without
+# it. One actuator group with per-joint parameters, so all servos share the same
+# battery (see mjlab_microduck.bam_servos).
+METAL_GEAR_JOINTS_EXPR = r"(left|right)_hip_pitch|(left|right)_knee|neck_pitch"
+METAL_GEAR_PER_JOINT_MOTORS = ((METAL_GEAR_JOINTS_EXPR, "xl330m288t-MG"),)
+
+# Metal gears are the default (production robots have them; metal-gear policies
+# also run on all-plastic robots). To train as before (plastic-gear XL330 on
+# every joint), prefix the command with MICRODUCK_PLASTIC_GEARS=1 (forwarded to
+# HF Jobs). Recorded in the run's env cfg (actuator per_joint_motors = ()).
+PLASTIC_GEARS_ENV = "MICRODUCK_PLASTIC_GEARS"
+PLASTIC_GEARS = os.environ.get(PLASTIC_GEARS_ENV, "").strip().lower() in ("1", "true", "yes")
+if PLASTIC_GEARS:
+    print(f"[microduck] {PLASTIC_GEARS_ENV}=1: plastic-gear XL330 on every joint (no metal gears)")
+
 _BAM_ACTUATOR_KWARGS = dict(
     motor_name="xl330",
     model="m6",
+    per_joint_motors=() if PLASTIC_GEARS else METAL_GEAR_PER_JOINT_MOTORS,
     target_names_expr=(r"^(?!passive_).*",),
     kp_fw=200.0,  # microduck's preserved firmware stiffness (microban uses 125)
     # vin_range=(6.9, 7.9),

@@ -120,11 +120,10 @@ def test_task_is_registered():
 
 
 def test_joint_indices_match_actual_roller_model():
-    """Verrou : les roues passives sont intercalées dans l'ordre des joints.
-
-    Réutiliser les indices du standup ([0-4, 9-13]) donnerait des récompenses
-    qui pointent sur des roues. Ce test compile le vrai MjSpec du robot rollers
-    et vérifie les noms aux indices utilisés. Pur CPU, pas de sim.
+    """Verrou : _LEG_JOINTS / _NECK_JOINTS sont des indices en VUE SERVO (les
+    récompenses de pose indexent _servo_joint_pos, sans les roues passive_*),
+    _WHEEL_JOINTS des indices BRUTS du modèle à roues. Compile le vrai MjSpec
+    du robot rollers et vérifie les noms aux indices utilisés. Pur CPU, pas de sim.
     """
     import mujoco
 
@@ -141,19 +140,24 @@ def test_joint_indices_match_actual_roller_model():
         for j in range(model.njnt)
         if model.jnt_type[j] != mujoco.mjtJoint.mjJNT_FREE
     ]
+    servo = [n for n in articulated if not n.startswith("passive_")]
 
-    assert [articulated[i] for i in _LEG_JOINTS] == [
+    assert [servo[i] for i in _LEG_JOINTS] == [
         "left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
         "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle",
     ]
-    assert [articulated[i] for i in _NECK_JOINTS] == [
+    assert [servo[i] for i in _NECK_JOINTS] == [
         "neck_pitch", "head_pitch", "head_yaw", "head_roll",
     ]
     assert [articulated[i] for i in _WHEEL_JOINTS] == [
         "passive_LF_wheel", "passive_LR_wheel", "passive_RF_wheel", "passive_RR_wheel",
     ]
-    # Aucun recouvrement, et les trois listes couvrent tous les joints.
-    assert len(set(_LEG_JOINTS) | set(_NECK_JOINTS) | set(_WHEEL_JOINTS)) == len(articulated)
+    # Vue servo : jambes + cou + mouth couvrent tous les servos sans recouvrement ;
+    # les roues sont exactement les joints passive_*.
+    from mjlab_microduck import layout
+    assert sorted(_LEG_JOINTS + _NECK_JOINTS + [layout.MOUTH]) == list(range(len(servo)))
+    assert servo[layout.MOUTH] == "mouth"
+    assert sorted(_WHEEL_JOINTS) == [i for i, n in enumerate(articulated) if n.startswith("passive_")]
 
 
 def test_recovery_rewards_present_with_expected_weights():

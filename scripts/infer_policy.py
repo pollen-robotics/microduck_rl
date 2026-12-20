@@ -37,7 +37,18 @@ BAM_KP_FW = 200.0                 # microduck's preserved firmware stiffness
 BAM_VIN_RANGE = (6.5, 8.2)        # per-env battery voltage DR in training
 BAM_VIN_DROP_GAIN_RANGE = (0.0, 0.2)  # load-dependent sag V_drop = gain * sum|tau|
 BAM_VIN_MIN = 6.0                 # floor on effective voltage after sag
-BAM_MAX_CURRENT = None            # training runs WITHOUT the firmware current limiter
+BAM_MAX_CURRENT = None            # no extra (phase-current) limiter on top of the servo models
+# Command delay of the BAM actuator in training (mjlab ActuatorCfg delay_min_lag /
+# delay_max_lag), in PHYSICS steps (5 ms): each step the position target reaching
+# the firmware law is 3-6 steps old, the lag redrawn every step. The policies
+# depend on it: run without it, velstand stands still instead of walking.
+BAM_DELAY_MIN_LAG = 3
+BAM_DELAY_MAX_LAG = 6
+# Metal-gear XL330-M288-T on these joints (bam "xl330m288t-MG", which carries the
+# 1 A supply current limit of the V4 firmware), plastic-gear "xl330" elsewhere.
+BAM_PER_JOINT_MOTORS = (
+    (r"(left|right)_hip_pitch|(left|right)_knee|neck_pitch", "xl330m288t-MG"),
+)
 # Stiff joint-friction constraint, copied from bam.mjlab.BamActuator
 # (stiff_frictionloss=True in training): warp has no noslip solver, so BAM
 # stiffens frictionloss so a statically-held joint does not creep. Mirrored
@@ -56,28 +67,67 @@ def load_bam_model(kp_fw: float, vin: float, max_current):
     return bam_model
 
 
-def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min):
+class BamCommandDelay:
+    """Physics-step command delay in front of the BAM controller, as mjlab's
+    actuator delay does in training: each physics step the commanded target is
+    queued and the controller gets the one from ``lag`` steps earlier, ``lag``
+    drawn uniformly in [min_lag, max_lag] every step."""
+
+    def __init__(self, min_lag: int, max_lag: int, seed: int | None = None):
+        self.min_lag, self.max_lag = min_lag, max_lag
+        self.rng = np.random.default_rng(seed)
+        self.command = None
+        self.history = []
+
+    def reset(self, target):
+        self.command = np.array(target, dtype=float)
+        self.history = [self.command.copy()] * (self.max_lag + 1)
+
+    def apply(self, bam_ctrl):
+        """Queue the current command and give bam_ctrl its delayed target."""
+        self.history = self.history[1:] + [self.command.copy()]
+        lag = int(self.rng.integers(self.min_lag, self.max_lag + 1))
+        bam_ctrl.q_target[:] = self.history[-1 - lag]
+
+
+def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gain, vin_min,
+                         per_joint_motors=BAM_PER_JOINT_MOTORS):
     """Load the scene and hand every non-passive actuator to bam.mujoco.MujocoController.
 
     Mirrors bam.mjlab.BamActuator.edit_spec (what warp does at training time):
     position actuators -> torque motors with the voltage-bounded forcerange,
     joint damping/frictionloss zeroed (BAM rewrites them every step), stiff
     friction constraint. Armature is set on the dofs by MujocoController.
-    Returns (model, data, bam_ctrl, actuator_names).
+    Joints matching BAM_PER_JOINT_MOTORS get their own servo model, as
+    FrictionDRBamActuator does in warp (mjlab_microduck.bam_servos): the
+    controller's model then holds per-joint parameter arrays.
+    Returns (model, data, bam_ctrl, actuator_names); bam_ctrl.model is the
+    (possibly per-joint) BAM model actually driving the joints.
     """
     from bam.mujoco import MujocoController
-
-    kt = bam_model.kt.value
-    R = bam_model.R.value
-    force_limit = bam_model.actuator.vin * kt / R
+    from mjlab_microduck import bam_servos
 
     spec = mujoco.MjSpec.from_file(xml_path)
-    names = []
+    targets = []
     for act in spec.actuators:
         tgt = act.target
         tgt_name = tgt.name if hasattr(tgt, "name") else str(tgt)
-        if tgt_name.startswith("passive_"):
-            continue
+        if not tgt_name.startswith("passive_"):
+            targets.append((act, tgt_name))
+    joint_names = [j for _, j in targets]
+
+    carrier, joint_models, motor_names = bam_servos.resolve_joint_models(
+        joint_names, BAM_MOTOR_NAME, BAM_MODEL, per_joint_motors,
+        default_model=bam_model,
+    )
+    vin = bam_model.actuator.vin
+    force_limit = max(vin * m.kt.value / m.R.value for m in joint_models)
+    carrier.actuator.kp = bam_model.actuator.kp
+    carrier.actuator.vin = vin
+    carrier.actuator.max_current = bam_model.actuator.max_current
+
+    names = []
+    for act, tgt_name in targets:
         act.set_to_motor()
         act.forcelimited = True
         act.forcerange = (-force_limit, force_limit)
@@ -92,16 +142,17 @@ def load_mujoco_with_bam(xml_path: str, bam_model, timestep: float, vin_drop_gai
                 joint.solimp_friction = BAM_STIFF_SOLIMP_FRICTION
                 break
 
+    bam_servos.vectorize_parameters(carrier, joint_models)
     model = spec.compile()
     model.opt.timestep = timestep
     data = mujoco.MjData(model)
-    bam_ctrl = MujocoController(bam_model, names, model, data,
+    bam_ctrl = MujocoController(carrier, names, model, data,
                                 vin_drop_gain=vin_drop_gain, vin_min=vin_min)
-    print(f"BAM {BAM_MODEL} actuators on {len(names)} joints: kt={kt:.4f} R={R:.4f} "
-          f"vin={bam_model.actuator.vin:.2f}V kp_fw={bam_model.actuator.kp:.0f} "
+    print(f"BAM {BAM_MODEL} actuators on {len(names)} joints: "
+          f"{bam_servos.describe(joint_names, motor_names)} | "
+          f"vin={vin:.2f}V kp_fw={carrier.actuator.kp:.0f} "
           f"vin_drop_gain={vin_drop_gain} vin_min={vin_min} "
-          f"max_current={bam_model.actuator.max_current} forcerange=+/-{force_limit:.3f}Nm "
-          f"armature={bam_model.actuator.get_extra_inertia():.2e}")
+          f"max_current={carrier.actuator.max_current} forcerange=+/-{force_limit:.3f}Nm")
     return model, data, bam_ctrl, names
 
 
@@ -139,6 +190,14 @@ DEFAULT_POSE = np.array([
     0.0049,   # right_knee
     -0.4530,  # right_ankle
 ], dtype=np.float32)
+# By joint name (the mouth, a policy joint since 2026-12, at 0 = the daemon's default):
+# policies get their default pose by actuator NAME, so the 14-joint (mouthless) and
+# 15-joint layouts both work on either model.
+_DEFAULT_POSE_NAMES = ("left_hip_yaw", "left_hip_roll", "left_hip_pitch", "left_knee", "left_ankle",
+                       "neck_pitch", "head_pitch", "head_yaw", "head_roll",
+                       "right_hip_yaw", "right_hip_roll", "right_hip_pitch", "right_knee", "right_ankle")
+DEFAULT_POSE_BY_NAME = {**dict(zip(_DEFAULT_POSE_NAMES, DEFAULT_POSE.tolist())), "mouth": 0.0}
+MOUTH_CLOSED, MOUTH_OPEN = -0.0872664626, 0.5235987756  # rad (layout.py / daemon model.rs)
 
 
 class TerminalInput:
@@ -217,9 +276,10 @@ class PolicyInference:
                  sit_onnx_path=None, new_cmd_obs=False, slope_onnx_path=None,
                  sitstand_onnx_path=None,
                  kick_left_onnx_path=None, kick_right_onnx_path=None,
-                 roulade_onnx_path=None,
+                 roulade_onnx_path=None, mouth_owner=None,
                  kick_duration=3.0, roulade_duration=2.0):
         self.bam_ctrl = bam_ctrl  # bam.mujoco.MujocoController (None = legacy position actuators)
+        self.bam_delay = None  # BamCommandDelay in front of bam_ctrl (set in main)
         self.model = model
         self.data = data
         self.action_scale = action_scale
@@ -381,21 +441,59 @@ class PolicyInference:
         print(f"Body IDs:")
         print(f"  trunk_base: id={self.trunk_base_id}")
 
-        # Joint information
-        self.n_joints = model.nu
+        # Joint information. The policy may drive fewer joints than the model
+        # actuates: a mouthless policy (61-D obs -> 14 actions) on a model with a
+        # `mouth` actuator drives the 14 others while the mouth holds
+        # self.mouth_target. A policy whose action size matches the model
+        # (64-D -> 15, or 14 on a mouthless model) drives everything.
+        act_names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_ACTUATOR, i) for i in range(model.nu)]
+        policy_act_dims = {
+            int(sess.get_outputs()[0].shape[-1]) for sess in vars(self).values()
+            if isinstance(sess, ort.InferenceSession)
+        }
+        if len(policy_act_dims) > 1:
+            raise ValueError(f"loaded policies disagree on the action size: {sorted(policy_act_dims)}")
+        policy_act_dim = policy_act_dims.pop() if policy_act_dims else model.nu
+        self.mouth_actuator = None
+        self.mouth_target = 0.0
+        if policy_act_dim == model.nu:
+            self.policy_actuators = list(range(model.nu))
+        elif "mouth" in act_names and policy_act_dim == model.nu - 1:
+            self.mouth_actuator = act_names.index("mouth")
+            self.policy_actuators = [i for i in range(model.nu) if i != self.mouth_actuator]
+            print(f"Mouthless policy ({policy_act_dim} actions) on a model with a mouth: "
+                  f"the mouth (actuator {self.mouth_actuator}) holds a fixed target")
+        else:
+            raise ValueError(f"policy outputs {policy_act_dim} actions, model has {model.nu} actuators {act_names}")
+        self.n_joints = len(self.policy_actuators)
 
         # For robots with passive/interspersed joints (e.g. roller skates), the actuated
         # joints are not contiguous in qpos/qvel. Compute the correct indices from the
         # actuator transmission joint IDs so extraction works for any joint ordering.
         self.joint_qpos_indices = [
-            int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
+            int(model.jnt_qposadr[model.actuator_trnid[i, 0]]) for i in self.policy_actuators
         ]
         self.joint_qvel_indices = [
-            int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in range(model.nu)
+            int(model.jnt_dofadr[model.actuator_trnid[i, 0]]) for i in self.policy_actuators
         ]
 
         # Default pose for the policy (flexed legs)
-        self.default_pose = DEFAULT_POSE[:self.n_joints]
+        self.policy_joint_names = [act_names[i] for i in self.policy_actuators]
+        self.default_pose = np.array([DEFAULT_POSE_BY_NAME[n] for n in self.policy_joint_names], dtype=np.float32)
+        # A 15-joint policy (65-D obs) drives the mouth itself and reads its target from
+        # the mouth command slot, appended after the 13-D command block (layout.py).
+        self.mouth_in_policy = "mouth" in self.policy_joint_names
+        self.mouth_cmd = 0.0
+        # Who writes the mouth servo, as the daemon decides it (ONNX metadata `mouth`, see
+        # layout.MOUTH_OWNERS): "robot" unless the network declares "policy". Under "robot" the
+        # daemon writes the mouth command to the servo and discards action 9, and feeds the target
+        # back as the mouth's last action; rehearse that, not a policy-driven beak. `mouth_owner`
+        # (--mouth-owner) overrides every network's declaration.
+        self.mouth_owner_override = mouth_owner
+        self._mouth_owners = {}
+        self.mouth_slot = self.policy_joint_names.index("mouth") if self.mouth_in_policy else None
+        if self.mouth_in_policy:
+            print(f"Mouth owner: {mouth_owner or 'per network ONNX metadata `mouth` (robot when absent)'}")
         print(f"Number of actuators: {self.n_joints}")
         print(f"Default pose: {self.default_pose}")
         print(f"Action scale: {self.action_scale}")
@@ -678,6 +776,8 @@ class PolicyInference:
         obs.append(self.get_joint_vel())
         obs.append(self.last_action)
         obs.append(self.command)
+        if self.mouth_in_policy:
+            obs.append(np.array([self.mouth_cmd], dtype=np.float32))
 
         return np.concatenate(obs).astype(np.float32)
 
@@ -860,8 +960,24 @@ class PolicyInference:
         obs_batch = obs.reshape(1, -1)
         action = self.ort_session.run([self.output_name], {self.input_name: obs_batch})[0]
         action = action.squeeze(0).astype(np.float32)
+        if self.mouth_in_policy and self.mouth_owner(self.ort_session) == "robot":
+            # The daemon's robot-owned mouth: action 9 replaced by the action that puts the mouth
+            # at the command, which is both the servo target and the fed-back last action.
+            action[self.mouth_slot] = (self.mouth_cmd - self.default_pose[self.mouth_slot]) / self.action_scale
         self.last_action = action.copy()
         return action
+
+    def mouth_owner(self, session) -> str:
+        """Who writes the mouth servo while `session` drives, as the daemon reads it."""
+        if self.mouth_owner_override:
+            return self.mouth_owner_override
+        key = id(session)
+        if key not in self._mouth_owners:
+            declared = session.get_modelmeta().custom_metadata_map.get("mouth", "") or "robot"
+            if declared not in ("robot", "policy"):
+                raise ValueError(f"ONNX metadata mouth={declared!r}: the daemon refuses it (robot or policy)")
+            self._mouth_owners[key] = declared
+        return self._mouth_owners[key]
 
     def apply_action(self, action):
         """Apply action to MuJoCo controls with optional delay."""
@@ -882,14 +998,35 @@ class PolicyInference:
             target_positions[5:9] += self.head_offset
         self.set_position_targets(target_positions)
 
+    def set_mouth(self, value: float):
+        """Mouth target [rad from HOME]: the command of a mouth-driving policy, or the
+        fixed target the mouth holds under a mouthless one."""
+        value = float(np.clip(value, MOUTH_CLOSED, MOUTH_OPEN))
+        self.mouth_cmd = value
+        self.mouth_target = value
+
+    def full_targets(self, policy_targets):
+        """Policy-joint targets -> one target per model actuator (the mouth, when
+        the policy does not drive it, gets self.mouth_target)."""
+        if self.mouth_actuator is None:
+            return np.asarray(policy_targets)
+        full = np.empty(self.model.nu)
+        full[self.policy_actuators] = policy_targets
+        full[self.mouth_actuator] = self.mouth_target
+        return full
+
     def set_position_targets(self, target_positions):
         """Send joint position targets to the actuators.
 
         BAM: the firmware position loop lives in the controller (ctrl is the
         motor TORQUE it writes on update()). Legacy: MuJoCo position actuators.
         """
+        target_positions = self.full_targets(target_positions)
         if self.bam_ctrl is not None:
-            self.bam_ctrl.q_target[:] = target_positions
+            if self.bam_delay is not None:
+                self.bam_delay.command = np.array(target_positions, dtype=float)
+            else:
+                self.bam_ctrl.q_target[:] = target_positions
         else:
             self.data.ctrl[:] = target_positions
 
@@ -1169,7 +1306,7 @@ class OdomAnchorOverlay:
 
 def main():
     parser = argparse.ArgumentParser(description="Run ONNX policy in MuJoCo")
-    parser.add_argument("--roller", action="store_true", help="Use roller skate robot XML (scene_rollers.xml)")
+    parser.add_argument("--roller", action="store_true", help="Use the roller skate robot (scene_rollers.xml: robot_groundcontact_rollers.xml), spawned 13.5 mm higher, wheel bearing friction and roller command ranges")
     parser.add_argument("--scene", type=str, default=None, help="Path to a scene XML, overriding the default pick (e.g. src/mjlab_microduck/robot/microduck/scene_allcollisions.xml)")
     parser.add_argument("--walking", type=str, default=None, help="Path to walking policy ONNX file")
     parser.add_argument("--standing", "-s", type=str, default=None, help="Path to standing policy ONNX file")
@@ -1197,6 +1334,25 @@ def main():
                         help="Use the unified 13D command obs layout (twist+head_pose+body_pose). "
                              "Required for policies trained with the new pose-command-tracking setup. "
                              "Old policies (51D obs, head_offset added to ctrl) need this flag OFF.")
+    parser.add_argument("--no-bam-delay", action="store_true",
+                        help=f"Disable the BAM command delay ({BAM_DELAY_MIN_LAG}-{BAM_DELAY_MAX_LAG} "
+                             "physics steps, as in training). Not the same as --delay, which "
+                             "buffers policy actions in 20 ms policy steps.")
+    parser.add_argument("--plastic-gears", action="store_true",
+                        help="Plastic-gear XL330 on every joint (policies trained with "
+                             "MICRODUCK_PLASTIC_GEARS=1). Default: metal-gear XL330-M288-T on "
+                             "the hip pitches, knees and neck pitch, as in training.")
+    parser.add_argument("--mouth", type=float, default=MOUTH_CLOSED,
+                        help="Mouth target [rad from HOME] (closed -0.087 = the daemon's idle, open 0.524): "
+                             "the mouth command of a 15-action (65-D obs) policy, or the fixed target the mouth "
+                             "holds under a mouthless 14-action one.")
+    parser.add_argument("--mouth-owner", choices=("robot", "policy"), default=None,
+                        help="Who writes the mouth servo, as on the robot: by default each network's ONNX "
+                             "metadata `mouth` (robot when absent, so the policy's mouth action is replaced by "
+                             "the --mouth target). 'policy' rehearses a network driving its own beak.")
+    parser.add_argument("--mouth-wave", type=float, default=0.0,
+                        help="Oscillate the mouth target between --mouth and fully open at this frequency [Hz] "
+                             "(talking-like; 0 = off).")
     parser.add_argument("--no-bam", action="store_true",
                         help="Use the XML MuJoCo position actuators instead of the BAM M6 "
                              "voltage/friction model the policies are trained against.")
@@ -1279,7 +1435,8 @@ def main():
         bam_model = load_bam_model(args.kp_fw, args.vin, args.current_limit)
         vin_drop_gain = args.vin_drop_gain if args.vin_drop_gain > 0 else None
         model, data, bam_ctrl, _bam_names = load_mujoco_with_bam(
-            xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN)
+            xml_path, bam_model, 0.005, vin_drop_gain, BAM_VIN_MIN,
+            per_joint_motors=() if args.plastic_gears else BAM_PER_JOINT_MOTORS)
     else:
         model = mujoco.MjModel.from_xml_path(xml_path)
         model.opt.timestep = 0.005
@@ -1340,6 +1497,7 @@ def main():
         kick_left_onnx_path=args.kick_left,
         kick_right_onnx_path=args.kick_right,
         roulade_onnx_path=args.roulade,
+        mouth_owner=args.mouth_owner,
         kick_duration=args.kick_duration,
         roulade_duration=args.roulade_duration,
     )
@@ -1381,14 +1539,23 @@ def main():
     data.qpos[qpos_adr + 3:qpos_adr + 7] = [1, 0, 0, 0]
     for i, qpos_idx in enumerate(policy.joint_qpos_indices):
         data.qpos[qpos_idx] = policy.default_pose[i]
+    policy.set_mouth(args.mouth)
+    _mouth_j = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, "mouth")
+    if _mouth_j >= 0:
+        data.qpos[model.jnt_qposadr[_mouth_j]] = policy.mouth_cmd
     if bam_ctrl is not None:
         bam_ctrl.reset(data.qpos)   # clears voltage-drop state, q_target = current qpos
+        if not args.no_bam_delay:
+            policy.bam_delay = BamCommandDelay(BAM_DELAY_MIN_LAG, BAM_DELAY_MAX_LAG)
+            policy.bam_delay.reset(policy.full_targets(policy.default_pose))
+            print(f"BAM command delay: {BAM_DELAY_MIN_LAG}-{BAM_DELAY_MAX_LAG} physics steps "
+                  f"({BAM_DELAY_MIN_LAG * 5}-{BAM_DELAY_MAX_LAG * 5} ms), as in training")
     policy.set_position_targets(policy.default_pose)
     mujoco.mj_forward(model, data)
 
     # Verify observation size
     test_obs = policy.get_observations()
-    cmd_dim = 13 if policy.new_cmd_obs else 3
+    cmd_dim = (13 if policy.new_cmd_obs else 3) + (1 if policy.mouth_in_policy else 0)
     expected_obs_size = 3 + 3 + policy.n_joints + policy.n_joints + policy.n_joints + cmd_dim
     breakdown = (
         f"3(ang_vel) + 3(proj_grav) + {policy.n_joints}(joint_pos) + "
@@ -1678,6 +1845,9 @@ def main():
 
                 policy.update_ground_pick_phase(actual_dt)
                 policy.update_behavior(actual_dt)
+                if args.mouth_wave > 0:  # talking-like mouth motion between --mouth and fully open
+                    _mid = 0.5 * (args.mouth + MOUTH_OPEN); _amp = 0.5 * (MOUTH_OPEN - args.mouth)
+                    policy.set_mouth(_mid - _amp * np.cos(2 * np.pi * args.mouth_wave * control_step_count * 0.02))
 
                 if policy_enabled:
                     action = policy.infer()
@@ -1769,6 +1939,8 @@ def main():
 
                 for _ in range(decimation):
                     if bam_ctrl is not None:
+                        if policy.bam_delay is not None:
+                            policy.bam_delay.apply(bam_ctrl)
                         # BAM owns control/torque/friction: update() runs the
                         # firmware P-loop + DC-motor equation, writes the torque
                         # to data.ctrl and pushes the friction budget onto the

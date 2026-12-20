@@ -1,4 +1,8 @@
-"""Bilateral (left-right) symmetry augmentation for the microduck 61-D envs.
+"""Bilateral (left-right) symmetry augmentation for the microduck 65-D envs.
+
+2026-12: tables now built from layout.py (15 joints incl. the mouth, which is
+sagittal: fixed, no sign change; mouth command likewise). The 61-D description
+below is the pre-mouth layout, kept for history.
 
 Migrated 2026-08-13 from the old 51-D layout to the current 61-D family
 (velocity/velstand/standup/roulade — twist + head_command + body_command obs
@@ -45,6 +49,8 @@ import torch
 from tensordict import TensorDict
 from mjlab.rl import RslRlPpoAlgorithmCfg
 
+from mjlab_microduck import layout as _layout
+
 
 @dataclass
 class PpoWithSymmetryCfg(RslRlPpoAlgorithmCfg):
@@ -64,35 +70,40 @@ SYMMETRY_CFG = {
 # Permutation and sign tables
 # ---------------------------------------------------------------------------
 
-# Within a 14-joint block: left (0-4) <-> right (9-13), midline (5-8) fixed
-_JOINT_PERM: list[int] = [9, 10, 11, 12, 13, 5, 6, 7, 8, 0, 1, 2, 3, 4]
+# Built from layout.py (15 joints incl. the mouth since 2026-12; 65-D actor obs).
+# Within a joint block: left leg <-> right leg, neck/head and mouth fixed.
+_JOINT_PERM: list[int] = list(range(_layout.N_JOINTS))
+for _l, _r in zip(_layout.LEFT_LEG, _layout.RIGHT_LEG):
+    _JOINT_PERM[_l], _JOINT_PERM[_r] = _r, _l
 
-# Signs applied AFTER permutation for each joint position
-_JOINT_SIGN: list[float] = [-1, -1, -1, -1, -1, 1, 1, -1, -1, -1, -1, -1, -1, -1]
+# Signs applied AFTER permutation: legs all negate (yaw/roll axes reverse; pitch
+# chains use opposite-sign HOME conventions), head_yaw / head_roll negate,
+# neck_pitch / head_pitch / mouth (sagittal) stay.
+_JOINT_SIGN: list[float] = [1.0] * _layout.N_JOINTS
+for _j in _layout.LEGS:
+    _JOINT_SIGN[_j] = -1.0
+_JOINT_SIGN[_layout.JOINT_NAMES.index("head_yaw")] = -1.0
+_JOINT_SIGN[_layout.JOINT_NAMES.index("head_roll")] = -1.0
 
-# Full 61-dim actor obs permutation (all command slots mirror in place)
+_O = _layout.OBS
 _OBS_PERM: list[int] = (
-    [0, 1, 2]                           # base_ang_vel (indices unchanged)
-    + [3, 4, 5]                         # projected_gravity
-    + [6 + j for j in _JOINT_PERM]     # joint_pos
-    + [20 + j for j in _JOINT_PERM]    # joint_vel
-    + [34 + j for j in _JOINT_PERM]    # last_action
-    + [48, 49, 50]                      # twist command
-    + [51, 52, 53, 54]                  # head command
-    + [55, 56, 57, 58, 59, 60]          # body command
+    list(range(*_O["ang_vel"])) + list(range(*_O["gravity"]))
+    + [_O["joint_pos"][0] + j for j in _JOINT_PERM]
+    + [_O["joint_vel"][0] + j for j in _JOINT_PERM]
+    + [_O["last_action"][0] + j for j in _JOINT_PERM]
+    + list(range(*_O["twist"])) + list(range(*_O["head_pose"])) + list(range(*_O["body_pose"]))
+    + list(range(*_O["mouth"]))
 )
-
-# Full 61-dim sign vector
 _OBS_SIGN: list[float] = (
     [-1.0, 1.0, -1.0]   # base_ang_vel: negate roll, yaw
     + [1.0, -1.0, 1.0]  # projected_gravity: negate gy
-    + _JOINT_SIGN       # joint_pos
-    + _JOINT_SIGN       # joint_vel
-    + _JOINT_SIGN       # last_action
+    + _JOINT_SIGN + _JOINT_SIGN + _JOINT_SIGN
     + [1.0, -1.0, -1.0] # twist: negate lin_vel_y, ang_vel_z
     + [1.0, 1.0, -1.0, -1.0]  # head: negate head_yaw, head_roll
     + [1.0, -1.0, 1.0, -1.0, 1.0, -1.0]  # body: negate y, roll, yaw
+    + [1.0]             # mouth command: sagittal
 )
+assert len(_OBS_PERM) == len(_OBS_SIGN) == _layout.OBS_LEN and sorted(_OBS_PERM) == list(range(_layout.OBS_LEN))
 
 # Cache tensors per device to avoid reallocating on every call
 _cache: dict[torch.device, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = {}
@@ -130,7 +141,7 @@ def microduck_vel_symmetry(
         env: The vectorised environment (unused, present for interface compatibility).
         obs: TensorDict with keys ``"policy"`` and ``"critic"``, shape ``[B, obs_dim]``.
              Pass ``None`` when only actions need to be mirrored.
-        actions: Float tensor of shape ``[B, 14]``.
+        actions: Float tensor of shape ``[B, 15]``.
                  Pass ``None`` when only obs need to be mirrored.
 
     Returns:
