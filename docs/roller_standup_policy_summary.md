@@ -85,7 +85,7 @@ Actor et critic `(512, 256, 128)` elu, `obs_normalization=True`. PPO `lr=1e-3` a
 ```bash
 uv run train Mjlab-RollerStandUp-Flat-MicroDuck --env.scene.num-envs 4096 --agent.max_iterations 15000
 uv run scripts/play_latest.py        # alias md-play
-uv run scripts/export_latest.py      # alias md-export
+uv run scripts/export.py Mjlab-RollerStandUp-Flat-MicroDuck --wandb-run-path <entity/project/run_id>
 uv run --with pytest pytest tests/test_roller_standup_cfg.py -q
 ```
 

@@ -1,4 +1,4 @@
-"""Shared wandb helpers for play_latest and export_latest scripts."""
+"""Shared wandb helpers for play_latest."""
 
 import os
 import subprocess
