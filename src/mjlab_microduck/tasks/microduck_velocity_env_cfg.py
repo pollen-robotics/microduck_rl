@@ -927,13 +927,24 @@ def make_microduck_velocity_env_cfg(
     return cfg
 
 
+frozen_joints = [
+    "left_ankle",
+    "right_ankle",
+    "neck_pitch", 
+    "head_pitch", 
+    "head_yaw", 
+    "head_roll",
+    "mouth"
+]
+
 MicroduckRlCfg = RslRlOnPolicyRunnerCfg(
     actor=RslRlModelCfg(
         hidden_dims=(512, 256, 128),
         activation="elu",
         obs_normalization=True,
         distribution_cfg={
-            "class_name": "GaussianDistribution",
+            "class_name": "mjlab_microduck.masked_gaussian:MaskedGaussian",
+            "frozen": tuple(layout.JOINT_NAMES.index(n) for n in frozen_joints),
             "init_std": 1.0,
             "std_type": "scalar",
         },
