@@ -930,7 +930,9 @@ def make_microduck_velocity_env_cfg(
 
 frozen_joints = [
     "left_ankle",
+    "left_hip_roll",
     "right_ankle",
+    "right_hip_roll",
     "neck_pitch", 
     "head_pitch", 
     "head_yaw", 
