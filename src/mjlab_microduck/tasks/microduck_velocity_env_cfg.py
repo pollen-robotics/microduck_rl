@@ -17,6 +17,7 @@ gait/feet terms, curriculum-ramped action-rate smoothing), with:
 """
 
 import math
+from mjlab_microduck import layout
 from copy import deepcopy
 
 NUM_STEPS_PER_ENV = 24
