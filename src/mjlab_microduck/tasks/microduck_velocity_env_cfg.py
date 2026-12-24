@@ -28,18 +28,20 @@ TURN_IN_PLACE_FRACTION = 0.15
 # Symmetry
 ENABLE_SYMMETRY = False
 
+ENABLE_RANDOMIZATION = False
+
 # Domain randomization toggles
-ENABLE_COM_RANDOMIZATION = True
-ENABLE_HEAD_COM_RANDOMIZATION = True  # Randomize CoM of the head assembly bodies
+ENABLE_COM_RANDOMIZATION = True and ENABLE_RANDOMIZATION
+ENABLE_HEAD_COM_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Randomize CoM of the head assembly bodies
 ENABLE_KP_RANDOMIZATION = False # Was True
 ENABLE_KD_RANDOMIZATION = False # Was True
-ENABLE_MASS_INERTIA_RANDOMIZATION = True  # Can enable once walking is stable
-ENABLE_JOINT_FRICTION_RANDOMIZATION = True  # Scales BAM's friction budget per-env via FrictionDRBamActuator.friction_scale
+ENABLE_MASS_INERTIA_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Can enable once walking is stable
+ENABLE_JOINT_FRICTION_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Scales BAM's friction budget per-env via FrictionDRBamActuator.friction_scale
 ENABLE_JOINT_DAMPING_RANDOMIZATION = False
-ENABLE_ARMATURE_RANDOMIZATION = True  # Reflected rotor inertia (microban-style). DOES affect BAM (armature is set, not zeroed).
-ENABLE_VELOCITY_PUSHES = True  # Velocity-based pushes for robustness training
-ENABLE_IMU_ORIENTATION_RANDOMIZATION = True  # Simulates mounting errors
-ENABLE_ENCODER_BIAS = True  # Per-env joint encoder calibration offset (actor obs sees joint_pos + bias)
+ENABLE_ARMATURE_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Reflected rotor inertia (microban-style). DOES affect BAM (armature is set, not zeroed).
+ENABLE_VELOCITY_PUSHES = True and ENABLE_RANDOMIZATION  # Velocity-based pushes for robustness training
+ENABLE_IMU_ORIENTATION_RANDOMIZATION = True and ENABLE_RANDOMIZATION  # Simulates mounting errors
+ENABLE_ENCODER_BIAS = True and ENABLE_RANDOMIZATION  # Per-env joint encoder calibration offset (actor obs sees joint_pos + bias)
 ENABLE_BASE_ORIENTATION_RANDOMIZATION = False  # Randomize initial tilt to force reactive behavior
 
 # Head/body pose command tracking (replaces the old neck-offset disturbance scheme).
@@ -930,9 +932,7 @@ def make_microduck_velocity_env_cfg(
 
 frozen_joints = [
     "left_ankle",
-    "left_hip_roll",
     "right_ankle",
-    "right_hip_roll",
     "neck_pitch", 
     "head_pitch", 
     "head_yaw", 
