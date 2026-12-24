@@ -292,3 +292,15 @@ for _task_id, _make_cfg, _kw, _rl_cfg, _robot_cfg in _BACKLASH_TASKS:
         rl_cfg=_rl_cfg,
         runner_cls=MicroduckOnPolicyRunner,
     )
+
+# DINO feasibility study: SCS0009 servos on a mass-scaled Microduck (DINO.md).
+from .dino_velocity_env_cfg import DINO_MASSES_G, make_dino_rl_cfg, make_dino_velocity_env_cfg  # noqa: E402
+
+for _g in DINO_MASSES_G:
+    register_mjlab_task(
+        task_id=f"Mjlab-Velocity-Flat-Dino-SCS0009-{_g}g",
+        env_cfg=make_dino_velocity_env_cfg(_g),
+        play_env_cfg=make_dino_velocity_env_cfg(_g, play=True),
+        rl_cfg=make_dino_rl_cfg(_g),
+        runner_cls=MicroduckOnPolicyRunner,
+    )

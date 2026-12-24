@@ -1,0 +1,10 @@
+{
+    "kt": 0.5185,
+    "R": 13.07,
+    "armature": 0.0018,
+    "q_offset": 0.0,
+    "friction_base": 0.012,
+    "friction_viscous": 0.001,
+    "model": "m1",
+    "actuator": "xl330"
+}
