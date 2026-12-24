@@ -374,8 +374,8 @@ def smoke_run_onnx(path: Path, steps: int = 50, seed: int = 0) -> None:
         obs = rng.normal(0.0, 0.05, size=obs.shape).astype(np.float32)
         lo = 6 + 2 * shape.action_len  # last-action block: after gravity/ang-vel and joint pos/vel
         obs[0, lo : lo + shape.action_len] = np.clip(out[0], -1, 1)
-    spread = float(np.std(np.stack(outputs)))
-    if spread == 0.0:
+    # A fixed vector can vary across joints while staying identical at every step.
+    if all(np.array_equal(out, outputs[0]) for out in outputs[1:]):
         raise ManifestError(f"{path.name}: the network's output never changes; is it a real policy?")
 
 

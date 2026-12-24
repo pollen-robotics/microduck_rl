@@ -306,14 +306,15 @@ def test_a_wrong_action_width_is_refused(tmp_path):
         m.check_onnx(path)
 
 
-def test_a_constant_network_fails_the_smoke_run(tmp_path):
+@pytest.mark.parametrize("bias", [np.zeros(m.ACTION_LEN), np.linspace(-0.5, 0.5, m.ACTION_LEN)])
+def test_a_constant_network_fails_the_smoke_run(tmp_path, bias):
     """A graph that ignores its input is not a policy — the shape gate alone would pass it."""
     zero = numpy_helper.from_array(np.zeros((m.OBS_LEN, m.ACTION_LEN), np.float32), "W")
     graph = helper.make_graph(
-        [helper.make_node("MatMul", ["obs", "W"], ["actions"])], "dead",
+        [helper.make_node("Gemm", ["obs", "W", "B"], ["actions"])], "dead",
         [helper.make_tensor_value_info("obs", TensorProto.FLOAT, [1, m.OBS_LEN])],
         [helper.make_tensor_value_info("actions", TensorProto.FLOAT, [1, m.ACTION_LEN])],
-        initializer=[zero],
+        initializer=[zero, numpy_helper.from_array(bias.astype(np.float32), "B")],
     )
     model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 17)])
     model.ir_version = 8
