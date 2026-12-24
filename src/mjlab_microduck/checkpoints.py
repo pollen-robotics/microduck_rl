@@ -79,14 +79,16 @@ def consume_init_flag(argv: list[str]) -> list[str]:
     while i < len(argv):
         a = argv[i]
         if a == INIT_FLAG:
-            if i + 1 >= len(argv):
-                raise SystemExit(f"{INIT_FLAG} needs a value: a .pt path or hf://<owner>/<repo>/<bundle>")
-            spec, i = argv[i + 1], i + 2
-            continue
-        if a.startswith(INIT_FLAG + "="):
+            i += 1
+            spec = argv[i] if i < len(argv) and not argv[i].startswith("--") else None
+        elif a.startswith(INIT_FLAG + "="):
             spec = a.split("=", 1)[1]
         else:
             out.append(a)
+            i += 1
+            continue
+        if not spec:
+            raise SystemExit(f"{INIT_FLAG} needs a value: a .pt path or hf://<owner>/<repo>/<bundle>")
         i += 1
     if spec is not None:
         if any(a in ("--agent.resume", "--agent.resume=True") for a in out):
