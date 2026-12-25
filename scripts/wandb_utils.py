@@ -1,6 +1,7 @@
 """Shared wandb helpers for play_latest and export_latest scripts."""
 
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime
@@ -75,7 +76,8 @@ def print_run_info(run: wandb.apis.public.Run) -> dict:
     reward_items.sort(key=lambda x: abs(x[1]), reverse=True)
 
     checkpoints = sorted(
-        [f.name for f in run.files() if f.name.startswith("model_") and f.name.endswith(".pt")]
+        (f.name for f in run.files() if re.fullmatch(r"model_\d+\.pt", f.name)),
+        key=lambda name: int(name[6:-3]),
     )
     last_ckpt = checkpoints[-1] if checkpoints else "none"
 
