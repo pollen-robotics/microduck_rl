@@ -36,7 +36,7 @@ import time
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from velstand_bench import OnnxMLP  # noqa: E402
+from velstand_bench import OnnxMLP, policy_names  # noqa: E402
 
 import mjlab_microduck.tasks  # noqa: F401,E402
 from mjlab.envs import ManagerBasedRlEnv  # noqa: E402
@@ -204,7 +204,7 @@ def main():
     ap.add_argument("--only", default=",".join(CASES))
     args = ap.parse_args()
     env = build_env(args.envs, args.device, args.seed)
-    names = [os.path.splitext(os.path.basename(p))[0] for p in args.onnx]
+    names = policy_names(args.onnx)
     for case in args.only.split(","):
         res = {}
         for p, name in zip(args.onnx, names):

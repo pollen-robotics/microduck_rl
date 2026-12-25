@@ -37,6 +37,15 @@ from mjlab_microduck.tasks.backlash import make_backlash_variant
 from mjlab_microduck.tasks.microduck_velstand_env_cfg import make_microduck_velstand_env_cfg
 
 
+def policy_names(paths: list[str]) -> list[str]:
+    """Keep benchmark columns and result keys distinct for same-named exports."""
+    names = [os.path.splitext(os.path.basename(p))[0] for p in paths]
+    if len(set(names)) == len(names):
+        return names
+    # Number every column so even repeated paths cannot overwrite one another.
+    return [f"{i}: {name}" for i, name in enumerate(names, 1)]
+
+
 class OnnxMLP(torch.nn.Module):
     """Batched torch replica of an exported actor (Sub/Div normalizer + Gemm/Elu)."""
 
@@ -315,7 +324,7 @@ def main():
     env = build_env(n_env, args.device, args.seed, args.mouth)
     bench = Bench(env)
     bench.mouth_mode = args.mouth
-    names = [os.path.splitext(os.path.basename(p))[0] for p in args.onnx]
+    names = policy_names(args.onnx)
     res = {"probe": {}, "rise": {}, "push": {}}
     for p, name in zip(args.onnx, names):
         pol = OnnxMLP(p, args.device)
